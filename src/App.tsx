@@ -183,9 +183,176 @@ export default function App() {
     }
   }, [settings, bondingMode, adapters, rules]);
 
-  // Real-time traffic distribution telemetry tick
+  const [liveServiceConnected, setLiveServiceConnected] = useState(false);
+
+  // Detect when the dashboard is being served by the installed native Windows EtherBondService
   useEffect(() => {
-    const runTick = () => {
+    if (!import.meta.env.PROD) return;
+    let cancelled = false;
+    const probeLocalService = async () => {
+      try {
+        const res = await fetch('/api/health', {
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) return;
+        const data = (await res.json()) as { service?: string };
+        if (!cancelled && data?.service === 'EtherBondService') {
+          setLiveServiceConnected(true);
+        }
+      } catch {
+        // Standalone web preview mode — continue with interactive simulation
+      }
+    };
+    void probeLocalService();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Real-time traffic distribution telemetry tick (live Windows Service API or interactive simulator)
+  useEffect(() => {
+    interface ServiceAdapterDto {
+      id?: string;
+      Id?: string;
+      name?: string;
+      Name?: string;
+      medium?: string | number;
+      Medium?: string | number;
+      description?: string;
+      Description?: string;
+      ipAddress?: string;
+      IpAddress?: string;
+      gateway?: string;
+      Gateway?: string;
+      linkSpeedMbps?: number;
+      LinkSpeedMbps?: number;
+      isUp?: boolean;
+      IsUp?: boolean;
+      priority?: number;
+      Priority?: number;
+      weight?: number;
+      Weight?: number;
+      downloadMbps?: number;
+      DownloadMbps?: number;
+      uploadMbps?: number;
+      UploadMbps?: number;
+      latencyMs?: number;
+      LatencyMs?: number;
+      totalBytesReceived?: number;
+      TotalBytesReceived?: number;
+      totalBytesSent?: number;
+      TotalBytesSent?: number;
+    }
+
+    const mapMedium = (raw: string | number | undefined): ConnectionMedium => {
+      if (raw === 1 || String(raw).toLowerCase() === 'wifi') return 'wifi';
+      if (raw === 2 || String(raw).toLowerCase() === 'usb') return 'usb';
+      if (raw === 3 || String(raw).toLowerCase() === 'bluetooth') return 'bluetooth';
+      return 'ethernet';
+    };
+
+    const runTick = async () => {
+      if (liveServiceConnected) {
+        try {
+          const res = await fetch('/api/telemetry', {
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+          });
+          const contentType = res.headers.get('content-type') || '';
+          if (res.ok && contentType.includes('application/json')) {
+            const snap = (await res.json()) as {
+              serviceStatus?: string;
+              ServiceStatus?: string;
+              combinedDownloadMbps?: number;
+              CombinedDownloadMbps?: number;
+              combinedUploadMbps?: number;
+              CombinedUploadMbps?: number;
+              adapters?: ServiceAdapterDto[];
+              Adapters?: ServiceAdapterDto[];
+            };
+            const rawAdapters = snap.adapters ?? snap.Adapters ?? [];
+            const mapped: EthernetAdapter[] = rawAdapters.map((a, idx) => {
+              const medium = mapMedium(a.medium ?? a.Medium);
+              const linkSpeed = Math.max(1, Number(a.linkSpeedMbps ?? a.LinkSpeedMbps ?? 1000));
+              const down = Number((a.downloadMbps ?? a.DownloadMbps ?? 0).toFixed(1));
+              const up = Number((a.uploadMbps ?? a.UploadMbps ?? 0).toFixed(1));
+              const rxBytes = Number(a.totalBytesReceived ?? a.TotalBytesReceived ?? 0);
+              const txBytes = Number(a.totalBytesSent ?? a.TotalBytesSent ?? 0);
+              const rawPriority = Number(a.priority ?? a.Priority ?? 1);
+              const priority = (
+                rawPriority === 1 || rawPriority === 2 || rawPriority === 3 || rawPriority === 4
+                  ? rawPriority
+                  : 1
+              ) as 1 | 2 | 3 | 4;
+              return {
+                id: String(a.id ?? a.Id ?? `nic-${idx}`),
+                name: String(a.name ?? a.Name ?? `Adapter ${idx + 1}`),
+                medium,
+                mediumDetail: MEDIUM_LABELS[medium],
+                hardwareName: String(a.description ?? a.Description ?? 'Windows Network Adapter'),
+                macAddress: 'Auto-detected',
+                ipAddress: String(a.ipAddress ?? a.IpAddress ?? '0.0.0.0'),
+                gateway: String(a.gateway ?? a.Gateway ?? '0.0.0.0'),
+                subnetMask: '255.255.255.0',
+                linkSpeedMbps: linkSpeed,
+                status: (a.isUp ?? a.IsUp) ? 'connected' : 'disconnected',
+                enabled: true,
+                priority,
+                weight: Number(a.weight ?? a.Weight ?? 25),
+                interfaceMetric: 10,
+                mtu: 1500,
+                rssEnabled: medium === 'ethernet' || medium === 'wifi',
+                smbMultichannel: medium === 'ethernet',
+                downloadMbps: down,
+                uploadMbps: up,
+                latencyMs: Number((a.latencyMs ?? a.LatencyMs ?? 1.5).toFixed(1)),
+                packetLossPct: 0,
+                totalDownloadedGB: Number((rxBytes / 1_073_741_824).toFixed(2)),
+                totalUploadedGB: Number((txBytes / 1_073_741_824).toFixed(2)),
+                packetsDispatched: Math.round((rxBytes + txBytes) / 1400),
+              };
+            });
+
+            if (mapped.length > 0) {
+              setAdapters(mapped);
+            }
+            const statusText = snap.serviceStatus ?? snap.ServiceStatus;
+            if (statusText === 'Running' || statusText === 'Stopped' || statusText === 'Starting') {
+              setServiceState(statusText);
+            }
+
+            const combinedDownMbps = Number((snap.combinedDownloadMbps ?? snap.CombinedDownloadMbps ?? 0).toFixed(1));
+            const combinedUpMbps = Number((snap.combinedUploadMbps ?? snap.CombinedUploadMbps ?? 0).toFixed(1));
+            const perAdapterDown: Record<string, number> = {};
+            const perAdapterUp: Record<string, number> = {};
+            for (const nic of mapped) {
+              perAdapterDown[nic.id] = nic.downloadMbps;
+              perAdapterUp[nic.id] = nic.uploadMbps;
+            }
+            const now = Date.now();
+            const d = new Date(now);
+            const label = `${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+            setSamples((prev) => [
+              ...prev.slice(-35),
+              {
+                timestamp: now,
+                label,
+                combinedDownMbps,
+                combinedUpMbps,
+                perAdapterDown,
+                perAdapterUp,
+                activeAdapters: mapped.filter((a) => a.status === 'connected').length,
+              },
+            ]);
+            return;
+          }
+        } catch {
+          // Fall back gracefully if Windows Service restarts transiently
+        }
+      }
+
       tickCounterRef.current += 1;
       const target = WORKLOAD_TARGETS[workload];
       const serviceRunning = serviceState === 'Running';
@@ -228,9 +395,11 @@ export default function App() {
       ]);
     };
 
-    const intervalId = window.setInterval(runTick, Math.max(500, settings.pollingIntervalMs));
+    const intervalId = window.setInterval(() => {
+      void runTick();
+    }, Math.max(500, settings.pollingIntervalMs));
     return () => window.clearInterval(intervalId);
-  }, [bondingMode, workload, serviceState, settings.pollingIntervalMs, settings.enabledMedia]);
+  }, [bondingMode, workload, serviceState, settings.pollingIntervalMs, settings.enabledMedia, liveServiceConnected]);
 
   const topology = useMemo(
     () => detectSameRouterTopology(adapters, settings.enabledMedia),

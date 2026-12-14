@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
     One-command build script for EtherBond Windows Installer (.exe) and Portable Archive (.zip).
-    Runs seamlessly in GitHub Actions (windows-latest) or locally on Windows 10/11.
+    Builds the React Web Dashboard into Service/wwwroot so http://localhost:3000 works out of the box
+    with zero Node.js installation required on the end user's Windows PC.
     Copyright (c) 2026 FourgeAI LABS. All Rights Reserved.
 #>
 
 param(
-    [string]$Version = "1.02.00"
+    [string]$Version = "1.03.00"
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,26 +19,55 @@ Write-Host "=== Building EtherBond v$Version Windows Installer (.exe) ===" -Fore
 
 if (Test-Path $StagingDir) { Remove-Item $StagingDir -Recurse -Force }
 if (Test-Path $OutputDir) { Remove-Item $OutputDir -Recurse -Force }
-New-Item -ItemType Directory -Path "$StagingDir\Service" -Force | Out-Null
+New-Item -ItemType Directory -Path "$StagingDir\Service\wwwroot" -Force | Out-Null
 New-Item -ItemType Directory -Path "$StagingDir\Tray" -Force | Out-Null
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
-# 1. Restore & publish self-contained win-x64 binaries
+# 1. Build the React Web Dashboard (dist/) and bundle into Service/wwwroot
+if (Test-Path (Join-Path $RepoRoot "package.json")) {
+    Write-Host "Building embedded Web Dashboard UI (dist -> Service/wwwroot)..." -ForegroundColor Cyan
+    Push-Location $RepoRoot
+    try {
+        if (Test-Path (Join-Path $RepoRoot "package-lock.json")) {
+            npm ci
+        } else {
+            npm install
+        }
+        if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
+
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
+    }
+    finally {
+        Pop-Location
+    }
+
+    $WebDistDir = Join-Path $RepoRoot "dist"
+    if (-not (Test-Path (Join-Path $WebDistDir "index.html"))) {
+        throw "Expected compiled web dashboard at $WebDistDir\index.html"
+    }
+    Copy-Item -Path "$WebDistDir\*" -Destination "$StagingDir\Service\wwwroot\" -Recurse -Force
+}
+
+# 2. Restore & publish self-contained win-x64 binaries
 dotnet restore (Join-Path $RepoRoot "windows-app\EtherBond.sln")
+if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed with exit code $LASTEXITCODE" }
 
 dotnet publish (Join-Path $RepoRoot "windows-app\EtherBond.Service\EtherBond.Service.csproj") `
     -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
     -p:Version=$Version `
     -o "$StagingDir\Service"
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish EtherBond.Service failed with exit code $LASTEXITCODE" }
 
 dotnet publish (Join-Path $RepoRoot "windows-app\EtherBond.Tray\EtherBond.Tray.csproj") `
     -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
     -p:Version=$Version `
     -o "$StagingDir\Tray"
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish EtherBond.Tray failed with exit code $LASTEXITCODE" }
 
-# 2. Stage scripts and docs for portable archive
+# 3. Stage scripts and docs for portable archive
 Copy-Item -Path (Join-Path $RepoRoot "windows-app\scripts\install-service.ps1") -Destination $StagingDir -Force
 Copy-Item -Path (Join-Path $RepoRoot "windows-app\scripts\uninstall-service.ps1") -Destination $StagingDir -Force
 Copy-Item -Path (Join-Path $RepoRoot "README.md") -Destination $StagingDir -Force
@@ -46,7 +76,7 @@ Copy-Item -Path (Join-Path $RepoRoot "LICENSE") -Destination $StagingDir -Force
 $PortableZip = Join-Path $OutputDir "EtherBond-v$Version-win-x64-portable.zip"
 Compress-Archive -Path "$StagingDir\*" -DestinationPath $PortableZip -Force
 
-# 3. Compile standalone one-click Windows Installer .exe via Inno Setup 6
+# 4. Compile standalone one-click Windows Installer .exe via Inno Setup 6
 $IsccCandidates = @(
     (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
@@ -66,7 +96,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
 }
 
-# 4. Generate SHA-256 checksums for all release assets
+# 5. Generate SHA-256 checksums for all release assets
 $HashLines = Get-ChildItem -Path $OutputDir -File | Sort-Object Name | ForEach-Object {
     $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $($_.Name)"

@@ -26,6 +26,8 @@ public sealed class BondingWorker : BackgroundService
     private readonly Dictionary<string, (long Rx, long Tx, DateTimeOffset At)> _prevCounters = new();
     private volatile TelemetrySnapshot? _latestSnapshot;
 
+    public TelemetrySnapshot? LatestSnapshot => _latestSnapshot;
+
     public BondingWorker(
         ILogger<BondingWorker> logger,
         IOptionsMonitor<BondConfig> config,
@@ -40,7 +42,7 @@ public sealed class BondingWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("EtherBondService v1.02.00 starting at system boot (FourgeAI LABS — All-Network Aggregation).");
+        _logger.LogInformation("EtherBondService v1.03.00 starting at system boot (FourgeAI LABS — All-Network Aggregation + Local Dashboard).");
 
         var cfg = _config.CurrentValue;
         _engine.RefreshPhysicalAdapters(cfg);

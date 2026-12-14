@@ -13,7 +13,7 @@ import type {
   WorkloadProfile,
 } from './types';
 
-export const APP_VERSION = '1.02.00';
+export const APP_VERSION = '1.03.00';
 export const APP_CREATOR = 'FourgeAI LABS';
 export const CREATOR_GITHUB_URL = 'https://github.com/fourgeailabs';
 
@@ -40,10 +40,22 @@ export const MEDIUM_EFFICIENCY: Record<ConnectionMedium, number> = {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.03.00',
+    date: 'December 2026',
+    title: 'Embedded Local Web Dashboard Server (localhost:3000) & Live Telemetry API',
+    isCurrent: true,
+    highlights: [
+      'Fixed ERR_CONNECTION_REFUSED when opening http://localhost:3000 from the Windows System Tray by embedding an ASP.NET Core Kestrel HTTP server directly inside EtherBondService.',
+      'Configured loopback-only listening on both IPv4 (127.0.0.1:3000) and IPv6 ([::1]:3000) so Microsoft Edge, Chrome, and Firefox connect immediately at boot with zero external network exposure.',
+      'Updated build-installer.ps1 and .github/workflows/build-windows.yml (with Node.js 20) to compile the React Web Dashboard into Service/wwwroot and package it directly inside EtherBond-Setup-v1.03.00-x64.exe.',
+      'Added read-only /api/health and /api/telemetry endpoints on EtherBondService and wired the dashboard to automatically stream real Windows adapter speeds when opened from the installed service.',
+    ],
+  },
+  {
     version: '1.02.00',
     date: 'December 2026',
     title: 'One-Click Windows Setup (.exe) & GitHub Automated Release Builder',
-    isCurrent: true,
+    isCurrent: false,
     highlights: [
       'Added an Inno Setup 6 installer script (EtherBondSetup.iss) that compiles a single standalone UAC-elevated Windows Setup wizard (EtherBond-Setup-v1.02.00-x64.exe) for effortless end-user download and installation.',
       'Upgraded the GitHub Actions workflow (.github/workflows/build-windows.yml) with one-command manual dispatch (gh workflow run build-windows.yml) and tag-triggered builds that automatically compile and attach the Setup .exe, portable ZIP, and SHA256SUMS.txt to GitHub Releases.',

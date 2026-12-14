@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version number (e.g., 1.02.00)'
+        description: 'Release version number (e.g., 1.03.00)'
         required: false
-        default: '1.02.00'
+        default: '1.03.00'
       create_release:
         description: 'Publish installer .exe directly to GitHub Releases'
         type: boolean
@@ -31,7 +31,7 @@ jobs:
         id: meta
         shell: pwsh
         run: |
-          $ver = "1.02.00"
+          $ver = "1.03.00"
           if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.version }}" -ne "") {
             $ver = "${{ inputs.version }}"
           } elseif ("${{ github.ref }}".StartsWith("refs/tags/v")) {
@@ -39,6 +39,11 @@ jobs:
           }
           echo "version=$ver" >> $env:GITHUB_OUTPUT
           echo "tag=v$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Node.js 20 (for embedded Web Dashboard build)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
@@ -52,7 +57,7 @@ jobs:
             choco install innosetup -y --no-progress
           }
 
-      - name: Build EtherBond Setup .exe & Portable Archive
+      - name: Build Embedded Web Dashboard, Setup .exe & Portable Archive
         shell: pwsh
         run: .\windows-app\scripts\build-installer.ps1 -Version "${{ steps.meta.outputs.version }}"
 
@@ -78,7 +83,7 @@ jobs:
             ### Easy End-User Installation
             1. Download **`EtherBond-Setup-v${{ steps.meta.outputs.version }}-x64.exe`** below.
             2. Double-click to run the setup wizard (Administrator prompt included).
-            3. EtherBond automatically installs and starts the boot-time Windows Service (`EtherBondService`), equalizes metrics across Ethernet, Wi-Fi, USB, and Bluetooth connections, and launches the System Tray speed monitor.
+            3. EtherBond automatically installs and starts the boot-time Windows Service (`EtherBondService`), hosts the built-in local Web Dashboard at **`http://localhost:3000`**, equalizes metrics across Ethernet, Wi-Fi, USB, and Bluetooth connections, and launches the System Tray speed monitor.
           files: |
             dist-windows/EtherBond-Setup-v${{ steps.meta.outputs.version }}-x64.exe
             dist-windows/EtherBond-v${{ steps.meta.outputs.version }}-win-x64-portable.zip

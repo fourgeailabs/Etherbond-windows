@@ -61,9 +61,10 @@ public sealed class ConnectionRuleConfig
 
 public sealed class BondConfig
 {
-    public string Version { get; set; } = "1.01.00";
+    public string Version { get; set; } = "1.03.00";
     public BondingStrategy Strategy { get; set; } = BondingStrategy.SameRouterMultiPath;
     public MediaFilterConfig EnabledMedia { get; set; } = new();
+    public int DashboardPort { get; set; } = 3000;
     public int LocalProxyPort { get; set; } = 10808;
     public int TelemetryIntervalMs { get; set; } = 500;
     public bool EqualizeInterfaceMetrics { get; set; } = true;

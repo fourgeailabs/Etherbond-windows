@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Stops and cleanly uninstalls EtherBondService (v1.02.00) and restores automatic Windows interface metrics
+    Stops and cleanly uninstalls EtherBondService (v1.03.00) and restores automatic Windows interface metrics
     across all Ethernet, Wi-Fi, USB, and Bluetooth adapters.
 #>
 

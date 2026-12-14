@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Installs EtherBond v1.02.00 as an automatic boot-start Windows Service
+    Installs EtherBond v1.03.00 as an automatic boot-start Windows Service
     and configures all-network aggregation (Ethernet, Wi-Fi, USB, Bluetooth PAN) + System Tray startup.
     Copyright (c) 2026 FourgeAI LABS. All Rights Reserved.
 #>
@@ -14,7 +14,7 @@ $ErrorActionPreference = "Stop"
 $ServiceName = "EtherBondService"
 $DisplayName = "EtherBond Multi-Network Bonding Service"
 
-Write-Host "Installing EtherBond v1.02.00 to $InstallDir..." -ForegroundColor Cyan
+Write-Host "Installing EtherBond v1.03.00 to $InstallDir..." -ForegroundColor Cyan
 
 New-Item -ItemType Directory -Path "$InstallDir\Service" -Force | Out-Null
 New-Item -ItemType Directory -Path "$InstallDir\Tray" -Force | Out-Null
@@ -70,4 +70,4 @@ Start-Service -Name $ServiceName
 $RunKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
 Set-ItemProperty -Path $RunKey -Name "EtherBondTray" -Value "`"$TrayExe`""
 
-Write-Host "EtherBond v1.02.00 installed and running! All active Ethernet, Wi-Fi, USB, and Bluetooth links will bond automatically at boot." -ForegroundColor Green
+Write-Host "EtherBond v1.03.00 installed and running! All active Ethernet, Wi-Fi, USB, and Bluetooth links will bond automatically at boot." -ForegroundColor Green

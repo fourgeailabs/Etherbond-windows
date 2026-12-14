@@ -15,14 +15,15 @@ import {
   validateConnectionRuleInput,
 } from './bondingEngine';
 
-test('v1.02.00 includes current release note and historical 1.01.00 and 1.00.00 entries', () => {
-  assert.equal(APP_VERSION, '1.02.00');
-  assert.equal(RELEASE_NOTES.length, 3);
-  assert.equal(RELEASE_NOTES[0].version, '1.02.00');
+test('v1.03.00 includes current release note and historical 1.02.00, 1.01.00, and 1.00.00 entries', () => {
+  assert.equal(APP_VERSION, '1.03.00');
+  assert.equal(RELEASE_NOTES.length, 4);
+  assert.equal(RELEASE_NOTES[0].version, '1.03.00');
   assert.equal(RELEASE_NOTES[0].isCurrent, true);
-  assert.equal(RELEASE_NOTES[1].version, '1.01.00');
+  assert.equal(RELEASE_NOTES[1].version, '1.02.00');
   assert.equal(RELEASE_NOTES[1].isCurrent, false);
-  assert.equal(RELEASE_NOTES[2].version, '1.00.00');
+  assert.equal(RELEASE_NOTES[2].version, '1.01.00');
+  assert.equal(RELEASE_NOTES[3].version, '1.00.00');
 });
 
 test('detectSameRouterTopology identifies all 4 network media and shared router gateway', () => {
@@ -111,8 +112,10 @@ test('formatSpeed converts cleanly between Mbps, Gbps, and MB/s', () => {
   assert.deepEqual(formatSpeed(800, 'MB/s'), { value: '100.0', unitLabel: 'MB/s' });
 });
 
-test('toggleExclusiveAccordion starts closed, switches exclusively across 1.02.00, 1.01.00, and 1.00.00, and closes on re-click', () => {
+test('toggleExclusiveAccordion starts closed, switches exclusively across 1.03.00 through 1.00.00, and closes on re-click', () => {
   let open: string | null = null;
+  open = toggleExclusiveAccordion(open, '1.03.00');
+  assert.equal(open, '1.03.00');
   open = toggleExclusiveAccordion(open, '1.02.00');
   assert.equal(open, '1.02.00');
   open = toggleExclusiveAccordion(open, '1.01.00');

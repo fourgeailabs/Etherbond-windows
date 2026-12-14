@@ -60,6 +60,7 @@ export function generateCustomAppSettingsJson(
         Usb: settings.enabledMedia.usb,
         Bluetooth: settings.enabledMedia.bluetooth,
       },
+      DashboardPort: 3000,
       LocalProxyPort: settings.localProxyPort,
       TelemetryIntervalMs: settings.pollingIntervalMs,
       EqualizeInterfaceMetrics: settings.equalizeInterfaceMetrics,
@@ -136,6 +137,14 @@ export function getInspectableSourceFiles(customAppSettingsJson: string): Inspec
       language: 'PowerShell',
       description: 'Unified CI & local build script publishing self-contained win-x64 binaries, compiling Setup .exe, portable ZIP, and SHA256SUMS.txt.',
       content: buildInstallerPs1Raw,
+    },
+    {
+      id: 'program',
+      label: 'Program.cs (Web Host)',
+      path: 'windows-app/EtherBond.Service/Program.cs',
+      language: 'C# (.NET 8 Web)',
+      description: 'Embedded loopback-only Kestrel server hosting the React dashboard at http://localhost:3000 and live /api/telemetry inside EtherBondService.',
+      content: serviceProgramCsRaw,
     },
     {
       id: 'engine',

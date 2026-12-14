@@ -1,6 +1,6 @@
 # EtherBond — Windows All-Network Link Bonding Service
 
-**Version:** `1.02.00`  
+**Version:** `1.03.00`  
 **Creator:** [FourgeAI LABS](https://github.com/fourgeailabs)  
 **License:** FourgeAI Labs Proprietary Software License v1.0 (see `LICENSE`)
 
@@ -14,8 +14,9 @@ Standard Windows networking binds outbound traffic to whichever single interface
 
 ### Key Capabilities
 
-- **One-Click Windows Setup Installer (`.exe`)**:
-  - Compiled automatically on GitHub Actions using **Inno Setup 6** (`EtherBond-Setup-v1.02.00-x64.exe`).
+- **One-Click Windows Setup Installer (`.exe`) & Built-In Local Web Dashboard**:
+  - Compiled automatically on GitHub Actions using **Node.js 20 + .NET 8 + Inno Setup 6** (`EtherBond-Setup-v1.03.00-x64.exe`).
+  - Bundles the compiled React Web Dashboard directly inside `EtherBondService` (`wwwroot/`), hosted locally on **`http://localhost:3000`** (loopback IPv4 `127.0.0.1` + IPv6 `[::1]`) with live `/api/telemetry` — zero Node.js required on the end user's PC!
   - Double-click setup wizard automatically handles UAC elevation, stops older versions for seamless upgrades, installs and starts `EtherBondService` at system boot, equalizes all network metrics, launches the System Tray monitor, and registers a clean **Add/Remove Programs** uninstaller.
 - **All-Network Multi-Interface Aggregation (Ethernet, Wi-Fi, USB, Bluetooth)**:
   - Automatically classifies and bonds wired Ethernet (`802.3`), Wi-Fi (`802.11`), USB Tethering / USB-C LAN dongles (`RNDIS` / `NCM`), and Bluetooth Personal Area Network (`PAN`) interfaces while filtering out virtual/loopback stubs.
@@ -35,37 +36,37 @@ Standard Windows networking binds outbound traffic to whichever single interface
 ## Easy End-User Installation (Windows 10 / 11 x64)
 
 1. Go to the **Releases** page on GitHub.
-2. Download **`EtherBond-Setup-v1.02.00-x64.exe`**.
+2. Download **`EtherBond-Setup-v1.03.00-x64.exe`**.
 3. Double-click the installer and click **Next → Install** (Administrator prompt included).
-4. EtherBond automatically registers `EtherBondService` for automatic boot startup, equalizes all connected Ethernet, Wi-Fi, USB, and Bluetooth links, and launches the live **System Tray** speed monitor.
+4. EtherBond automatically registers `EtherBondService` for automatic boot startup, starts the embedded local Web Dashboard at **`http://localhost:3000`**, equalizes all connected Ethernet, Wi-Fi, USB, and Bluetooth links, and launches the live **System Tray** speed monitor.
 
 ---
 
 ## Building the Windows `.exe` Installer via GitHub Actions
 
-GitHub Actions (`.github/workflows/build-windows.yml`) automatically compiles the standalone `EtherBond-Setup-v<version>-x64.exe` installer, portable `.zip` archive, and `SHA256SUMS.txt` on `windows-latest` using .NET 8 + Inno Setup 6.
+GitHub Actions (`.github/workflows/build-windows.yml`) automatically compiles the embedded Web Dashboard (`dist/` → `Service/wwwroot/`), standalone `EtherBond-Setup-v<version>-x64.exe` installer, portable `.zip` archive, and `SHA256SUMS.txt` on `windows-latest` using Node.js 20 + .NET 8 + Inno Setup 6.
 
 ### Option 1 — One-Command Build & Publish via GitHub CLI (`gh`)
 
 ```bash
-gh workflow run build-windows.yml -f version=1.02.00 -f create_release=true
+gh workflow run build-windows.yml -f version=1.03.00 -f create_release=true
 ```
 
 ### Option 2 — Tag & Push to Automatically Publish a GitHub Release
 
 ```bash
-git tag v1.02.00 && git push origin v1.02.00
+git tag v1.03.00 && git push origin v1.03.00
 ```
 
 ### Option 3 — Build Locally on Windows (PowerShell)
 
 ```powershell
-.\windows-app\scripts\build-installer.ps1 -Version 1.02.00
+.\windows-app\scripts\build-installer.ps1 -Version 1.03.00
 ```
 
 Outputs are generated in `dist-windows/`:
-- `EtherBond-Setup-v1.02.00-x64.exe` (One-click Windows Setup Wizard)
-- `EtherBond-v1.02.00-win-x64-portable.zip` (Self-contained portable binaries + scripts)
+- `EtherBond-Setup-v1.03.00-x64.exe` (One-click Windows Setup Wizard with embedded Web Dashboard)
+- `EtherBond-v1.03.00-win-x64-portable.zip` (Self-contained portable binaries + embedded `wwwroot/` + scripts)
 - `SHA256SUMS.txt` (SHA-256 verification hashes)
 
 ---
@@ -94,6 +95,12 @@ Outputs are generated in `dist-windows/`:
 ---
 
 ## Recent Updates & Changelog
+
+### Version 1.03.00 (December 2026) — Embedded Local Web Dashboard Server (localhost:3000)
+- Fixed `ERR_CONNECTION_REFUSED` when launching the web dashboard from the Windows System Tray by embedding an ASP.NET Core Kestrel HTTP server directly inside `EtherBondService` (`Microsoft.NET.Sdk.Web`).
+- Configured loopback-only binding on both IPv4 (`127.0.0.1:3000`) and IPv6 (`[::1]:3000`) so Microsoft Edge, Chrome, and Firefox load `http://localhost:3000` immediately with no external network exposure.
+- Updated `build-installer.ps1` and `.github/workflows/build-windows.yml` to compile the React dashboard (`npm run build`) and bundle `dist/` into `Service/wwwroot/` inside the `.exe` installer.
+- Added `/api/health` and `/api/telemetry` endpoints on `EtherBondService` so the installed dashboard automatically streams live throughput from the PC's real Ethernet, Wi-Fi, USB, and Bluetooth adapters.
 
 ### Version 1.02.00 (December 2026) — One-Click Windows Setup (.exe) & GitHub Release Builder
 - Added **Inno Setup 6** installer script (`windows-app/installer/EtherBondSetup.iss`) compiling a standalone UAC-elevated Windows Setup wizard (`EtherBond-Setup-v1.02.00-x64.exe`) with automatic service installation, in-place upgrade handling, and Add/Remove Programs uninstaller support.

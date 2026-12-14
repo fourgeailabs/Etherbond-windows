@@ -4,7 +4,7 @@
 ; and EtherBond.Tray (live taskbar speed monitor) across Ethernet, Wi-Fi, USB, and Bluetooth.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.02.00"
+  #define MyAppVersion "1.03.00"
 #endif
 
 #ifndef StagingDir

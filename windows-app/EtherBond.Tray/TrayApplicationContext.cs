@@ -49,7 +49,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _trayIcon = new NotifyIcon
         {
             Icon = RenderSpeedIcon(0, 0, 2000),
-            Text = "EtherBond v1.02.00 — Connecting to service...",
+            Text = "EtherBond v1.03.00 — Connecting to service...",
             ContextMenuStrip = contextMenu,
             Visible = true
         };
