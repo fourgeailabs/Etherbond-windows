@@ -1,0 +1,70 @@
+#Requires -RunAsAdministrator
+<#
+.SYNOPSIS
+    Installs EtherBond v1.00.00 as an automatic boot-start Windows Service
+    and configures multi-Ethernet same-router aggregation + System Tray startup.
+    Copyright (c) 2026 FourgeAI LABS. All Rights Reserved.
+#>
+
+param(
+    [string]$InstallDir = "$env:ProgramFiles\FourgeAILabs\EtherBond"
+)
+
+$ErrorActionPreference = "Stop"
+$ServiceName = "EtherBondService"
+$DisplayName = "EtherBond Multi-Ethernet Bonding Service"
+
+Write-Host "Installing EtherBond v1.00.00 to $InstallDir..." -ForegroundColor Cyan
+
+New-Item -ItemType Directory -Path "$InstallDir\Service" -Force | Out-Null
+New-Item -ItemType Directory -Path "$InstallDir\Tray" -Force | Out-Null
+
+# Copy compiled artifacts if running from release folder
+if (Test-Path ".\Service\EtherBond.Service.exe") {
+    Copy-Item ".\Service\*" "$InstallDir\Service\" -Recurse -Force
+}
+if (Test-Path ".\Tray\EtherBond.Tray.exe") {
+    Copy-Item ".\Tray\*" "$InstallDir\Tray\" -Recurse -Force
+}
+
+$ServiceExe = "$InstallDir\Service\EtherBond.Service.exe"
+$TrayExe = "$InstallDir\Tray\EtherBond.Tray.exe"
+
+# Stop and remove any previous installation cleanly
+if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+    Write-Host "Stopping existing $ServiceName..." -ForegroundColor Yellow
+    Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+    sc.exe delete $ServiceName | Out-Null
+    Start-Sleep -Seconds 2
+}
+
+# Register Windows Service with Automatic Boot Startup
+Write-Host "Registering $ServiceName (StartupType = Automatic)..." -ForegroundColor Cyan
+New-Service `
+    -Name $ServiceName `
+    -BinaryPathName "`"$ServiceExe`"" `
+    -DisplayName $DisplayName `
+    -Description "Combines all available physical Ethernet adapters—even on the same router—for faster aggregated throughput and automatic failover. Created by FourgeAI LABS." `
+    -StartupType Automatic | Out-Null
+
+# Configure automatic recovery on crash (restart after 5s, 10s, 30s)
+sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
+
+# Equalize interface metrics & enable RSS + SMB Multichannel on physical Ethernet NICs
+Write-Host "Applying same-router multi-Ethernet metric equalization & SMB Multichannel..." -ForegroundColor Cyan
+$ethAdapters = Get-NetAdapter -Physical | Where-Object { $_.Status -eq "Up" -and $_.MediaType -match "802.3" }
+foreach ($nic in $ethAdapters) {
+    Write-Host "  -> Tuning $($nic.Name) ($($nic.LinkSpeed))" -ForegroundColor Gray
+    Set-NetIPInterface -InterfaceAlias $nic.Name -InterfaceMetric 10 -ErrorAction SilentlyContinue
+    Enable-NetAdapterRss -Name $nic.Name -ErrorAction SilentlyContinue
+}
+Set-SmbClientConfiguration -EnableMultiChannel $true -Confirm:$false -ErrorAction SilentlyContinue
+
+# Start boot service immediately
+Start-Service -Name $ServiceName
+
+# Register System Tray app to launch automatically on user login
+$RunKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+Set-ItemProperty -Path $RunKey -Name "EtherBondTray" -Value "`"$TrayExe`""
+
+Write-Host "EtherBond v1.00.00 installed and running! Service will start automatically at every system boot." -ForegroundColor Green

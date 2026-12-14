@@ -1,0 +1,61 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      APP_VERSION: 1.00.00
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore solution
+        run: dotnet restore windows-app/EtherBond.sln
+
+      - name: Publish Windows Service (win-x64)
+        run: |
+          dotnet publish windows-app/EtherBond.Service/EtherBond.Service.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:Version=${{ env.APP_VERSION }} `
+            -o release-staging/Service
+
+      - name: Publish Windows System Tray App (win-x64)
+        run: |
+          dotnet publish windows-app/EtherBond.Tray/EtherBond.Tray.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:Version=${{ env.APP_VERSION }} `
+            -o release-staging/Tray
+
+      - name: Stage installer scripts and documentation
+        run: |
+          Copy-Item -Path windows-app/scripts/* -Destination release-staging/ -Recurse
+          Copy-Item -Path README.md -Destination release-staging/
+          Copy-Item -Path LICENSE -Destination release-staging/
+          Compress-Archive -Path release-staging/* -DestinationPath EtherBond-v${{ env.APP_VERSION }}-win-x64.zip -Force
+
+      - name: Upload Windows Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EtherBond-v1.00.00-win-x64
+          path: EtherBond-v1.00.00-win-x64.zip
+
+      - name: Attach Release Archive to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: EtherBond-v1.00.00-win-x64.zip

@@ -1,0 +1,6 @@
+{
+  "name": "EtherBond",
+  "description": "Windows multi-Ethernet link bonding service and real-time system tray monitor that combines all available Ethernet connections—even from the same router—for faster throughput.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

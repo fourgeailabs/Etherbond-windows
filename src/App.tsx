@@ -1,0 +1,723 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  BarChart3,
+  Download,
+  GitBranch,
+  Menu,
+  Network,
+  Server,
+  Settings,
+  X,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  BondingMode,
+  ConnectionRule,
+  EthernetAdapter,
+  NavSection,
+  NetworkEventLog,
+  ServiceState,
+  ThroughputSample,
+  UsageLogPeriod,
+  WorkloadProfile,
+} from './core/types';
+import {
+  APP_CREATOR,
+  APP_VERSION,
+  CREATOR_GITHUB_URL,
+  INITIAL_ADAPTERS,
+  INITIAL_EVENT_LOGS,
+  INITIAL_RULES,
+  INITIAL_SETTINGS,
+  INITIAL_USAGE_HISTORY,
+  WORKLOAD_TARGETS,
+  detectSameRouterTopology,
+  distributeTraffic,
+  formatSpeed,
+  generateSeedHistory,
+} from './core/bondingEngine';
+import { downloadWindowsBundleZip } from './core/windowsBundle';
+import { OverviewView } from './components/OverviewView';
+import { AdaptersView } from './components/AdaptersView';
+import { RulesView } from './components/RulesView';
+import { UsageLogsView } from './components/UsageLogsView';
+import { ServiceExportView } from './components/ServiceExportView';
+import { SettingsView } from './components/SettingsView';
+import { TrayFlyout, TrayIconGraphic } from './components/TrayFlyout';
+
+const STORAGE_KEY = 'etherbond_state_v1';
+
+interface PersistedState {
+  settings: AppSettings;
+  bondingMode: BondingMode;
+  adapters: EthernetAdapter[];
+  rules: ConnectionRule[];
+}
+
+function loadPersistedState(): PersistedState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return {
+        settings: INITIAL_SETTINGS,
+        bondingMode: 'same-router-multipath',
+        adapters: INITIAL_ADAPTERS,
+        rules: INITIAL_RULES,
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<PersistedState>;
+    return {
+      settings: { ...INITIAL_SETTINGS, ...(parsed.settings ?? {}) },
+      bondingMode: parsed.bondingMode ?? 'same-router-multipath',
+      adapters:
+        Array.isArray(parsed.adapters) && parsed.adapters.length > 0
+          ? parsed.adapters
+          : INITIAL_ADAPTERS,
+      rules: Array.isArray(parsed.rules) ? parsed.rules : INITIAL_RULES,
+    };
+  } catch {
+    return {
+      settings: INITIAL_SETTINGS,
+      bondingMode: 'same-router-multipath',
+      adapters: INITIAL_ADAPTERS,
+      rules: INITIAL_RULES,
+    };
+  }
+}
+
+const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'overview', label: 'Live Monitor', icon: Activity },
+  { id: 'adapters', label: 'Adapters & Bonding', icon: Network },
+  { id: 'rules', label: 'Connection Rules', icon: GitBranch },
+  { id: 'logs', label: 'Usage Logs', icon: BarChart3 },
+  { id: 'service', label: 'Service & Export', icon: Server },
+  { id: 'settings', label: 'Settings & About', icon: Settings },
+];
+
+function nowTimeString(): string {
+  const d = new Date();
+  return [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':');
+}
+
+export default function App() {
+  const initial = useMemo(() => loadPersistedState(), []);
+
+  const [activeNav, setActiveNav] = useState<NavSection>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [trayFlyoutOpen, setTrayFlyoutOpen] = useState(false);
+
+  const [settings, setSettings] = useState<AppSettings>(initial.settings);
+  const [bondingMode, setBondingMode] = useState<BondingMode>(initial.bondingMode);
+  const [adapters, setAdapters] = useState<EthernetAdapter[]>(initial.adapters);
+  const [rules, setRules] = useState<ConnectionRule[]>(initial.rules);
+  const [serviceState, setServiceState] = useState<ServiceState>('Running');
+  const [workload, setWorkload] = useState<WorkloadProfile>('browsing');
+  const [usageHistory] = useState<UsageLogPeriod[]>(INITIAL_USAGE_HISTORY);
+  const [eventLogs, setEventLogs] = useState<NetworkEventLog[]>(INITIAL_EVENT_LOGS);
+
+  const [samples, setSamples] = useState<ThroughputSample[]>(() =>
+    generateSeedHistory(initial.adapters, initial.bondingMode)
+  );
+
+  const tickCounterRef = useRef(40);
+  const adaptersRef = useRef(adapters);
+  adaptersRef.current = adapters;
+
+  const appendEvent = useCallback(
+    (
+      severity: NetworkEventLog['severity'],
+      category: NetworkEventLog['category'],
+      adapterName: string,
+      message: string
+    ) => {
+      setEventLogs((prev) => [
+        {
+          id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowTimeString(),
+          severity,
+          category,
+          adapterName,
+          message,
+        },
+        ...prev.slice(0, 79),
+      ]);
+    },
+    []
+  );
+
+  // Sync Tailwind v4 dark class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (settings.theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [settings.theme]);
+
+  // Persist user configuration changes to localStorage
+  useEffect(() => {
+    try {
+      const payload: PersistedState = {
+        settings,
+        bondingMode,
+        adapters,
+        rules,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [settings, bondingMode, adapters, rules]);
+
+  // Real-time traffic distribution telemetry tick
+  useEffect(() => {
+    const runTick = () => {
+      tickCounterRef.current += 1;
+      const target = WORKLOAD_TARGETS[workload];
+      const serviceRunning = serviceState === 'Running';
+      const { updatedAdapters, combinedDownMbps, combinedUpMbps } = distributeTraffic(
+        adaptersRef.current,
+        bondingMode,
+        target.downMbps,
+        target.upMbps,
+        serviceRunning,
+        tickCounterRef.current
+      );
+
+      setAdapters(updatedAdapters);
+
+      const perAdapterDown: Record<string, number> = {};
+      const perAdapterUp: Record<string, number> = {};
+      for (const nic of updatedAdapters) {
+        perAdapterDown[nic.id] = nic.downloadMbps;
+        perAdapterUp[nic.id] = nic.uploadMbps;
+      }
+
+      const now = Date.now();
+      const d = new Date(now);
+      const label = `${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+
+      setSamples((prev) => [
+        ...prev.slice(-35),
+        {
+          timestamp: now,
+          label,
+          combinedDownMbps,
+          combinedUpMbps,
+          perAdapterDown,
+          perAdapterUp,
+          activeAdapters: updatedAdapters.filter((a) => a.enabled && a.status === 'connected').length,
+        },
+      ]);
+    };
+
+    const intervalId = window.setInterval(runTick, Math.max(500, settings.pollingIntervalMs));
+    return () => window.clearInterval(intervalId);
+  }, [bondingMode, workload, serviceState, settings.pollingIntervalMs]);
+
+  const topology = useMemo(() => detectSameRouterTopology(adapters), [adapters]);
+  const combinedDownMbps = useMemo(
+    () => Number(adapters.reduce((sum, a) => sum + a.downloadMbps, 0).toFixed(1)),
+    [adapters]
+  );
+  const combinedUpMbps = useMemo(
+    () => Number(adapters.reduce((sum, a) => sum + a.uploadMbps, 0).toFixed(1)),
+    [adapters]
+  );
+
+  const downHeaderFmt = formatSpeed(combinedDownMbps, settings.speedUnit);
+  const upHeaderFmt = formatSpeed(combinedUpMbps, settings.speedUnit);
+
+  const handleChangeWorkload = (nextProfile: WorkloadProfile) => {
+    setWorkload(nextProfile);
+    // Immediately reflect new workload without waiting for interval
+    tickCounterRef.current += 1;
+    const target = WORKLOAD_TARGETS[nextProfile];
+    const { updatedAdapters, combinedDownMbps: dMbps, combinedUpMbps: uMbps } = distributeTraffic(
+      adaptersRef.current,
+      bondingMode,
+      target.downMbps,
+      target.upMbps,
+      serviceState === 'Running',
+      tickCounterRef.current
+    );
+    setAdapters(updatedAdapters);
+    const now = Date.now();
+    const d = new Date(now);
+    const label = `${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+    const perAdapterDown: Record<string, number> = {};
+    const perAdapterUp: Record<string, number> = {};
+    for (const nic of updatedAdapters) {
+      perAdapterDown[nic.id] = nic.downloadMbps;
+      perAdapterUp[nic.id] = nic.uploadMbps;
+    }
+    setSamples((prev) => [
+      ...prev.slice(-35),
+      {
+        timestamp: now,
+        label,
+        combinedDownMbps: dMbps,
+        combinedUpMbps: uMbps,
+        perAdapterDown,
+        perAdapterUp,
+        activeAdapters: updatedAdapters.filter((a) => a.enabled && a.status === 'connected').length,
+      },
+    ]);
+  };
+
+  const handleUpdateAdapter = (id: string, patch: Partial<EthernetAdapter>) => {
+    setAdapters((prev) =>
+      prev.map((nic) => {
+        if (nic.id !== id) return nic;
+        const updated = { ...nic, ...patch };
+        if (patch.status && patch.status !== nic.status) {
+          if (patch.status === 'disconnected') {
+            appendEvent(
+              'warning',
+              'Failover',
+              nic.name,
+              `${nic.name} (${nic.ipAddress}) lost carrier link. Drained active flows and failed over to remaining Ethernet links.`
+            );
+          } else if (patch.status === 'connected') {
+            appendEvent(
+              'recovery',
+              'Failover',
+              nic.name,
+              `${nic.name} (${nic.ipAddress}) reconnected to gateway ${nic.gateway}. Rejoined active bond pool.`
+            );
+          }
+        }
+        return updated;
+      })
+    );
+  };
+
+  const handleToggleAdapterDrop = (id: string) => {
+    const target = adapters.find((a) => a.id === id);
+    if (!target) return;
+    handleUpdateAdapter(id, {
+      status: target.status === 'connected' ? 'disconnected' : 'connected',
+    });
+  };
+
+  const handleAddAdapter = () => {
+    if (adapters.length >= 4) return;
+    const nextNum = adapters.length + 1;
+    const newNic: EthernetAdapter = {
+      id: `eth-${Date.now()}`,
+      name: `Ethernet ${nextNum}`,
+      hardwareName:
+        nextNum === 3
+          ? 'ASIX USB-C to 2.5GbE Ethernet Adapter'
+          : 'Intel(R) X550-T2 10GbE Port #2',
+      macAddress: `9C:6B:00:4F:2${nextNum}:A${nextNum}`,
+      ipAddress: `192.168.1.${103 + nextNum}`,
+      subnetMask: '255.255.255.0',
+      gateway: '192.168.1.1',
+      linkSpeedMbps: nextNum === 3 ? 2500 : 1000,
+      enabled: true,
+      status: 'connected',
+      priority: 2,
+      weight: 50,
+      interfaceMetric: 10,
+      mtu: 1500,
+      rssEnabled: true,
+      smbMultichannel: true,
+      latencyMs: 1.8,
+      packetLossPct: 0,
+      downloadMbps: 0,
+      uploadMbps: 0,
+      totalDownloadedGB: 0,
+      totalUploadedGB: 0,
+      packetsDispatched: 0,
+    };
+    setAdapters((prev) => [...prev, newNic]);
+    appendEvent(
+      'info',
+      'Same-Router',
+      newNic.name,
+      `Detected new Ethernet adapter ${newNic.name} (${newNic.ipAddress}) on shared router gateway ${newNic.gateway}. Added to active bond pool.`
+    );
+  };
+
+  const handleRemoveAdapter = (id: string) => {
+    const target = adapters.find((a) => a.id === id);
+    setAdapters((prev) => prev.filter((a) => a.id !== id));
+    if (target) {
+      appendEvent('info', 'Bonding', target.name, `Removed ${target.name} from bonding configuration.`);
+    }
+  };
+
+  const handleEqualizeWeights = () => {
+    setAdapters((prev) => {
+      const enabledCount = Math.max(1, prev.filter((a) => a.enabled).length);
+      const balancedWeight = Math.round(100 / enabledCount);
+      return prev.map((a) => ({
+        ...a,
+        weight: balancedWeight,
+        interfaceMetric: 10,
+      }));
+    });
+    appendEvent(
+      'info',
+      'Bonding',
+      'Bond Pool',
+      'Auto-balanced adapter weights and equalized Windows interface metrics to 10.'
+    );
+  };
+
+  const handleAddRule = (ruleInput: Omit<ConnectionRule, 'id' | 'matchedFlows'>) => {
+    const created: ConnectionRule = {
+      ...ruleInput,
+      id: `rule-${Date.now()}`,
+      matchedFlows: 0,
+    };
+    setRules((prev) => [created, ...prev]);
+    appendEvent(
+      'info',
+      'Routing',
+      created.processName,
+      `Added connection rule "${created.name}" (${created.protocol} ${created.portRange} -> ${created.action}).`
+    );
+  };
+
+  const handleToggleRule = (id: string) => {
+    setRules((prev) => prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r)));
+  };
+
+  const handleDeleteRule = (id: string) => {
+    const target = rules.find((r) => r.id === id);
+    setRules((prev) => prev.filter((r) => r.id !== id));
+    if (target) {
+      appendEvent('info', 'Routing', target.processName, `Deleted connection rule "${target.name}".`);
+    }
+  };
+
+  const handleStartService = () => {
+    setServiceState('Running');
+    appendEvent(
+      'recovery',
+      'Service',
+      'EtherBondService',
+      'Windows Service started. Resumed multi-Ethernet same-router aggregation.'
+    );
+  };
+
+  const handleStopService = () => {
+    setServiceState('Stopped');
+    appendEvent(
+      'warning',
+      'Service',
+      'EtherBondService',
+      'Windows Service stopped. Traffic reverted to default single-adapter Windows routing.'
+    );
+  };
+
+  const handleRestartService = () => {
+    setServiceState('Starting');
+    setTimeout(() => {
+      setServiceState('Running');
+      appendEvent(
+        'info',
+        'Service',
+        'EtherBondService',
+        'EtherBondService restarted cleanly. Re-verified interface metrics and Named Pipe IPC.'
+      );
+    }, 350);
+  };
+
+  const handleToggleService = () => {
+    if (serviceState === 'Running') {
+      handleStopService();
+    } else {
+      handleStartService();
+    }
+  };
+
+  const handleUpdateSettings = (patch: Partial<AppSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleResetDefaults = () => {
+    setSettings(INITIAL_SETTINGS);
+    setBondingMode('same-router-multipath');
+    setAdapters(INITIAL_ADAPTERS);
+    setRules(INITIAL_RULES);
+    appendEvent('info', 'Service', 'EtherBondService', 'Restored default EtherBond configuration.');
+  };
+
+  const currentNavItem = NAV_ITEMS.find((n) => n.id === activeNav) ?? NAV_ITEMS[0];
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
+      {/* Desktop Left Sidebar (248px) */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0F1521]">
+        {/* Brand Wordmark */}
+        <div className="h-16 px-6 flex items-center border-b border-slate-200 dark:border-slate-800/90">
+          <button
+            type="button"
+            onClick={() => setActiveNav('overview')}
+            className="text-lg font-display font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap"
+          >
+            EtherBond
+          </button>
+        </div>
+
+        {/* Navigation Links */}
+        <nav aria-label="Main navigation" className="flex-1 p-3 space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveNav(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-blue-600/12 text-blue-600 dark:text-blue-400'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Quiet Sidebar Footer with Creator Attribution */}
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 text-xs text-slate-500 dark:text-slate-400 space-y-1">
+          <div className="flex items-center justify-between">
+            <span>Version {APP_VERSION}</span>
+            <span className="font-mono text-[11px]">{serviceState}</span>
+          </div>
+          <div>
+            Created by{' '}
+            <a
+              href={CREATOR_GITHUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-slate-700 dark:text-slate-300 hover:text-blue-500 hover:underline"
+            >
+              {APP_CREATOR}
+            </a>
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Navigation Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/60"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <aside className="relative w-64 max-w-[80vw] bg-white dark:bg-[#0F1521] border-r border-slate-200 dark:border-slate-800 flex flex-col z-10">
+            <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+              <span className="text-base font-display font-bold text-slate-900 dark:text-white">
+                EtherBond
+              </span>
+              <button
+                type="button"
+                aria-label="Close navigation menu"
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-2 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <nav aria-label="Mobile navigation" className="flex-1 p-3 space-y-1">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = activeNav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveNav(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                      active
+                        ? 'bg-blue-600/12 text-blue-600 dark:text-blue-400'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Workspace Column */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar Contract: Breadcrumb on Left — Tray Monitor + 1 Primary CTA on Right */}
+        <header className="h-16 px-4 sm:px-6 lg:px-8 border-b border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0F1521] flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="lg:hidden p-2 -ml-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <span className="text-slate-400 dark:text-slate-500 hidden sm:inline whitespace-nowrap">
+                EtherBond
+              </span>
+              <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">/</span>
+              <h1 className="font-display font-semibold text-slate-900 dark:text-slate-50 truncate">
+                {currentNavItem.label}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {/* Interactive Windows System Tray Speed Button */}
+            <button
+              type="button"
+              onClick={() => setTrayFlyoutOpen((v) => !v)}
+              aria-expanded={trayFlyoutOpen}
+              aria-label="Toggle Windows System Tray Speed Monitor"
+              className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <TrayIconGraphic
+                downMbps={combinedDownMbps}
+                upMbps={combinedUpMbps}
+                capacityMbps={topology.totalLinkCapacityMbps}
+                style={settings.trayIconStyle}
+                serviceRunning={serviceState === 'Running'}
+              />
+              <span className="hidden sm:inline font-mono text-xs tabular-nums text-slate-700 dark:text-slate-200">
+                ↓ {downHeaderFmt.value} {downHeaderFmt.unitLabel} · ↑ {upHeaderFmt.value} {upHeaderFmt.unitLabel}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => downloadWindowsBundleZip(bondingMode, settings, adapters, rules)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Download Windows App</span>
+              <span className="sm:hidden">Export</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Main Content Viewport */}
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
+          {activeNav === 'overview' && (
+            <OverviewView
+              adapters={adapters}
+              samples={samples}
+              combinedDownMbps={combinedDownMbps}
+              combinedUpMbps={combinedUpMbps}
+              capacityMbps={topology.totalLinkCapacityMbps}
+              isSameRouter={topology.isSameRouter}
+              sharedGateway={topology.sharedGateway}
+              bondingMode={bondingMode}
+              serviceState={serviceState}
+              speedUnit={settings.speedUnit}
+              workload={workload}
+              onChangeWorkload={handleChangeWorkload}
+              onToggleAdapterDrop={handleToggleAdapterDrop}
+              onOpenAdapters={() => setActiveNav('adapters')}
+              onOpenTrayFlyout={() => setTrayFlyoutOpen(true)}
+            />
+          )}
+
+          {activeNav === 'adapters' && (
+            <AdaptersView
+              adapters={adapters}
+              bondingMode={bondingMode}
+              speedUnit={settings.speedUnit}
+              isSameRouter={topology.isSameRouter}
+              sharedGateway={topology.sharedGateway}
+              onChangeMode={(mode) => {
+                setBondingMode(mode);
+                appendEvent('info', 'Bonding', 'Bond Pool', `Switched traffic distribution strategy to ${mode}.`);
+              }}
+              onUpdateAdapter={handleUpdateAdapter}
+              onAddAdapter={handleAddAdapter}
+              onRemoveAdapter={handleRemoveAdapter}
+              onEqualizeWeights={handleEqualizeWeights}
+            />
+          )}
+
+          {activeNav === 'rules' && (
+            <RulesView
+              rules={rules}
+              adapters={adapters}
+              onAddRule={handleAddRule}
+              onToggleRule={handleToggleRule}
+              onDeleteRule={handleDeleteRule}
+            />
+          )}
+
+          {activeNav === 'logs' && (
+            <UsageLogsView
+              usageHistory={usageHistory}
+              eventLogs={eventLogs}
+              adapters={adapters}
+              onClearEvents={() => setEventLogs([])}
+            />
+          )}
+
+          {activeNav === 'service' && (
+            <ServiceExportView
+              serviceState={serviceState}
+              bondingMode={bondingMode}
+              settings={settings}
+              adapters={adapters}
+              rules={rules}
+              onStartService={handleStartService}
+              onStopService={handleStopService}
+              onRestartService={handleRestartService}
+              onUpdateSettings={handleUpdateSettings}
+            />
+          )}
+
+          {activeNav === 'settings' && (
+            <SettingsView
+              settings={settings}
+              onUpdateSettings={handleUpdateSettings}
+              onResetDefaults={handleResetDefaults}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Interactive Windows System Tray Speed Flyout */}
+      <TrayFlyout
+        open={trayFlyoutOpen}
+        onClose={() => setTrayFlyoutOpen(false)}
+        combinedDownMbps={combinedDownMbps}
+        combinedUpMbps={combinedUpMbps}
+        capacityMbps={topology.totalLinkCapacityMbps}
+        adapters={adapters}
+        serviceState={serviceState}
+        speedUnit={settings.speedUnit}
+        trayIconStyle={settings.trayIconStyle}
+        isSameRouter={topology.isSameRouter}
+        sharedGateway={topology.sharedGateway}
+        onToggleService={handleToggleService}
+        onRestartService={handleRestartService}
+        onOpenSection={(section) => setActiveNav(section)}
+      />
+    </div>
+  );
+}
