@@ -40,10 +40,10 @@ jobs:
           echo "version=$ver" >> $env:GITHUB_OUTPUT
           echo "tag=v$ver" >> $env:GITHUB_OUTPUT
 
-      - name: Setup Node.js 20 (for embedded Web Dashboard build)
+      - name: Setup Node.js 22 (for embedded Web Dashboard build)
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
@@ -77,7 +77,7 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: EtherBond ${{ steps.meta.outputs.tag }} (Windows Installer)
           body: |
-            ## EtherBond ${{ steps.meta.outputs.tag }} — Windows All-Network Bonding Suite
+            ## EtherBond ${{ steps.meta.outputs.tag }}: Windows All-Network Bonding Suite
             **Created by [FourgeAI LABS](https://github.com/fourgeailabs)**
 
             ### Easy End-User Installation

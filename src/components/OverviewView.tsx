@@ -230,6 +230,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </p>
         </div>
       </section>
+      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+        Combined speed applies across multiple connections. A single connection is limited to the speed of one link.
+      </p>
 
       {/* Dominant Focal Anchor: Real-Time Throughput Chart */}
       <section className="rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-6">
