@@ -15,6 +15,9 @@ import trayProgramCsRaw from '../../windows-app/EtherBond.Tray/Program.cs?raw';
 import trayContextCsRaw from '../../windows-app/EtherBond.Tray/TrayApplicationContext.cs?raw';
 import installPs1Raw from '../../windows-app/scripts/install-service.ps1?raw';
 import uninstallPs1Raw from '../../windows-app/scripts/uninstall-service.ps1?raw';
+import buildInstallerPs1Raw from '../../windows-app/scripts/build-installer.ps1?raw';
+import innoSetupRaw from '../../windows-app/installer/EtherBondSetup.iss?raw';
+import buildWorkflowYmlRaw from '../../.github/workflows/build-windows.yml?raw';
 import readmeRaw from '../../README.md?raw';
 import licenseRaw from '../../LICENSE?raw';
 
@@ -51,6 +54,12 @@ export function generateCustomAppSettingsJson(
     EtherBond: {
       Version: APP_VERSION,
       Strategy: mapStrategyName(mode),
+      EnabledMedia: {
+        Ethernet: settings.enabledMedia.ethernet,
+        WiFi: settings.enabledMedia.wifi,
+        Usb: settings.enabledMedia.usb,
+        Bluetooth: settings.enabledMedia.bluetooth,
+      },
       LocalProxyPort: settings.localProxyPort,
       TelemetryIntervalMs: settings.pollingIntervalMs,
       EqualizeInterfaceMetrics: settings.equalizeInterfaceMetrics,
@@ -62,6 +71,14 @@ export function generateCustomAppSettingsJson(
       Adapters: adapters.map((a) => ({
         InterfaceId: a.id,
         Alias: a.name,
+        Medium:
+          a.medium === 'wifi'
+            ? 'WiFi'
+            : a.medium === 'usb'
+              ? 'Usb'
+              : a.medium === 'bluetooth'
+                ? 'Bluetooth'
+                : 'Ethernet',
         Enabled: a.enabled,
         Priority: a.priority,
         Weight: a.weight,
@@ -97,11 +114,35 @@ export interface InspectableSourceFile {
 export function getInspectableSourceFiles(customAppSettingsJson: string): InspectableSourceFile[] {
   return [
     {
+      id: 'workflow',
+      label: 'build-windows.yml',
+      path: '.github/workflows/build-windows.yml',
+      language: 'GitHub Actions YAML',
+      description: 'Automated GitHub Actions pipeline compiling the standalone Windows Setup .exe installer and publishing it to GitHub Releases.',
+      content: buildWorkflowYmlRaw,
+    },
+    {
+      id: 'inno',
+      label: 'EtherBondSetup.iss',
+      path: 'windows-app/installer/EtherBondSetup.iss',
+      language: 'Inno Setup 6',
+      description: 'One-click Windows Setup wizard script bundling EtherBondService (boot-start), EtherBond.Tray, and Add/Remove Programs uninstaller.',
+      content: innoSetupRaw,
+    },
+    {
+      id: 'build-ps1',
+      label: 'build-installer.ps1',
+      path: 'windows-app/scripts/build-installer.ps1',
+      language: 'PowerShell',
+      description: 'Unified CI & local build script publishing self-contained win-x64 binaries, compiling Setup .exe, portable ZIP, and SHA256SUMS.txt.',
+      content: buildInstallerPs1Raw,
+    },
+    {
       id: 'engine',
       label: 'TrafficDistributionEngine.cs',
       path: 'windows-app/EtherBond.Core/Engine/TrafficDistributionEngine.cs',
       language: 'C# (.NET 8)',
-      description: 'Core multi-NIC traffic balancer, same-router gateway detector, weighted priority scheduler, and failover engine.',
+      description: 'Core all-network traffic balancer across Ethernet, Wi-Fi, USB, and Bluetooth with same-router detection and failover.',
       content: trafficEngineCsRaw,
     },
     {
@@ -117,7 +158,7 @@ export function getInspectableSourceFiles(customAppSettingsJson: string): Inspec
       label: 'MultiPathProxyServer.cs',
       path: 'windows-app/EtherBond.Service/MultiPathProxyServer.cs',
       language: 'C# (.NET 8)',
-      description: 'Local SOCKS5 flow-striping proxy explicitly binding each outbound TCP socket to a distinct physical Ethernet NIC IP.',
+      description: 'Local SOCKS5 flow-striping proxy explicitly binding each outbound TCP socket to a distinct physical adapter IP.',
       content: proxyServerCsRaw,
     },
     {
@@ -141,7 +182,7 @@ export function getInspectableSourceFiles(customAppSettingsJson: string): Inspec
       label: 'appsettings.json (Live)',
       path: 'windows-app/EtherBond.Service/appsettings.json',
       language: 'JSON',
-      description: 'Live generated service configuration reflecting your current bonding mode, adapter priorities, and connection rules.',
+      description: 'Live generated service configuration reflecting your current bonding mode, media filters, adapter priorities, and connection rules.',
       content: customAppSettingsJson,
     },
   ];
@@ -156,20 +197,23 @@ export function downloadWindowsBundleZip(
   const customConfig = generateCustomAppSettingsJson(mode, settings, adapters, rules);
 
   const entries: ZipEntryInput[] = [
-    { path: 'EtherBond/EtherBond.sln', content: slnRaw },
-    { path: 'EtherBond/EtherBond.Core/EtherBond.Core.csproj', content: coreCsprojRaw },
-    { path: 'EtherBond/EtherBond.Core/Models/BondConfig.cs', content: bondConfigCsRaw },
-    { path: 'EtherBond/EtherBond.Core/Engine/TrafficDistributionEngine.cs', content: trafficEngineCsRaw },
-    { path: 'EtherBond/EtherBond.Service/EtherBond.Service.csproj', content: serviceCsprojRaw },
-    { path: 'EtherBond/EtherBond.Service/Program.cs', content: serviceProgramCsRaw },
-    { path: 'EtherBond/EtherBond.Service/BondingWorker.cs', content: bondingWorkerCsRaw },
-    { path: 'EtherBond/EtherBond.Service/MultiPathProxyServer.cs', content: proxyServerCsRaw },
-    { path: 'EtherBond/EtherBond.Service/appsettings.json', content: customConfig },
-    { path: 'EtherBond/EtherBond.Tray/EtherBond.Tray.csproj', content: trayCsprojRaw },
-    { path: 'EtherBond/EtherBond.Tray/Program.cs', content: trayProgramCsRaw },
-    { path: 'EtherBond/EtherBond.Tray/TrayApplicationContext.cs', content: trayContextCsRaw },
-    { path: 'EtherBond/scripts/install-service.ps1', content: installPs1Raw },
-    { path: 'EtherBond/scripts/uninstall-service.ps1', content: uninstallPs1Raw },
+    { path: 'EtherBond/.github/workflows/build-windows.yml', content: buildWorkflowYmlRaw },
+    { path: 'EtherBond/windows-app/EtherBond.sln', content: slnRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Core/EtherBond.Core.csproj', content: coreCsprojRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Core/Models/BondConfig.cs', content: bondConfigCsRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Core/Engine/TrafficDistributionEngine.cs', content: trafficEngineCsRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Service/EtherBond.Service.csproj', content: serviceCsprojRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Service/Program.cs', content: serviceProgramCsRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Service/BondingWorker.cs', content: bondingWorkerCsRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Service/MultiPathProxyServer.cs', content: proxyServerCsRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Service/appsettings.json', content: customConfig },
+    { path: 'EtherBond/windows-app/EtherBond.Tray/EtherBond.Tray.csproj', content: trayCsprojRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Tray/Program.cs', content: trayProgramCsRaw },
+    { path: 'EtherBond/windows-app/EtherBond.Tray/TrayApplicationContext.cs', content: trayContextCsRaw },
+    { path: 'EtherBond/windows-app/installer/EtherBondSetup.iss', content: innoSetupRaw },
+    { path: 'EtherBond/windows-app/scripts/build-installer.ps1', content: buildInstallerPs1Raw },
+    { path: 'EtherBond/windows-app/scripts/install-service.ps1', content: installPs1Raw },
+    { path: 'EtherBond/windows-app/scripts/uninstall-service.ps1', content: uninstallPs1Raw },
     { path: 'EtherBond/README.md', content: readmeRaw },
     { path: 'EtherBond/LICENSE', content: licenseRaw },
   ];

@@ -1,61 +1,85 @@
-name: Build Windows Release
+name: Build Windows Installer (.exe)
 
 on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version number (e.g., 1.02.00)'
+        required: false
+        default: '1.02.00'
+      create_release:
+        description: 'Publish installer .exe directly to GitHub Releases'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
 
 jobs:
-  build-windows:
+  build-windows-exe:
     runs-on: windows-latest
-    env:
-      APP_VERSION: 1.00.00
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        run: |
+          $ver = "1.02.00"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.version }}" -ne "") {
+            $ver = "${{ inputs.version }}"
+          } elseif ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+            $ver = "${{ github.ref_name }}".TrimStart("v")
+          }
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          echo "tag=v$ver" >> $env:GITHUB_OUTPUT
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      - name: Restore solution
-        run: dotnet restore windows-app/EtherBond.sln
-
-      - name: Publish Windows Service (win-x64)
+      - name: Ensure Inno Setup 6 (ISCC) is available
+        shell: pwsh
         run: |
-          dotnet publish windows-app/EtherBond.Service/EtherBond.Service.csproj `
-            -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=true -p:Version=${{ env.APP_VERSION }} `
-            -o release-staging/Service
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command iscc.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
 
-      - name: Publish Windows System Tray App (win-x64)
-        run: |
-          dotnet publish windows-app/EtherBond.Tray/EtherBond.Tray.csproj `
-            -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=true -p:Version=${{ env.APP_VERSION }} `
-            -o release-staging/Tray
+      - name: Build EtherBond Setup .exe & Portable Archive
+        shell: pwsh
+        run: .\windows-app\scripts\build-installer.ps1 -Version "${{ steps.meta.outputs.version }}"
 
-      - name: Stage installer scripts and documentation
-        run: |
-          Copy-Item -Path windows-app/scripts/* -Destination release-staging/ -Recurse
-          Copy-Item -Path README.md -Destination release-staging/
-          Copy-Item -Path LICENSE -Destination release-staging/
-          Compress-Archive -Path release-staging/* -DestinationPath EtherBond-v${{ env.APP_VERSION }}-win-x64.zip -Force
-
-      - name: Upload Windows Release Artifact
+      - name: Upload Windows Installer (.exe) Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: EtherBond-v1.00.00-win-x64
-          path: EtherBond-v1.00.00-win-x64.zip
+          name: EtherBond-Setup-v${{ steps.meta.outputs.version }}-x64
+          path: |
+            dist-windows/EtherBond-Setup-v${{ steps.meta.outputs.version }}-x64.exe
+            dist-windows/EtherBond-v${{ steps.meta.outputs.version }}-win-x64-portable.zip
+            dist-windows/SHA256SUMS.txt
 
-      - name: Attach Release Archive to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish Installer (.exe) to GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
         uses: softprops/action-gh-release@v2
         with:
-          files: EtherBond-v1.00.00-win-x64.zip
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: EtherBond ${{ steps.meta.outputs.tag }} (Windows Installer)
+          body: |
+            ## EtherBond ${{ steps.meta.outputs.tag }} — Windows All-Network Bonding Suite
+            **Created by [FourgeAI LABS](https://github.com/fourgeailabs)**
+
+            ### Easy End-User Installation
+            1. Download **`EtherBond-Setup-v${{ steps.meta.outputs.version }}-x64.exe`** below.
+            2. Double-click to run the setup wizard (Administrator prompt included).
+            3. EtherBond automatically installs and starts the boot-time Windows Service (`EtherBondService`), equalizes metrics across Ethernet, Wi-Fi, USB, and Bluetooth connections, and launches the System Tray speed monitor.
+          files: |
+            dist-windows/EtherBond-Setup-v${{ steps.meta.outputs.version }}-x64.exe
+            dist-windows/EtherBond-v${{ steps.meta.outputs.version }}-win-x64-portable.zip
+            dist-windows/SHA256SUMS.txt

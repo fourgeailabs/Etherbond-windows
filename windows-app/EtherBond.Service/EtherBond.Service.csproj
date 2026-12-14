@@ -3,7 +3,7 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.00.00</Version>
+    <Version>1.02.00</Version>
     <Authors>FourgeAI LABS</Authors>
     <Company>FourgeAI LABS</Company>
     <Product>EtherBond Windows Service</Product>

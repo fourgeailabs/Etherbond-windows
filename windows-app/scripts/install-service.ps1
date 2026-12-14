@@ -1,8 +1,8 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Installs EtherBond v1.00.00 as an automatic boot-start Windows Service
-    and configures multi-Ethernet same-router aggregation + System Tray startup.
+    Installs EtherBond v1.02.00 as an automatic boot-start Windows Service
+    and configures all-network aggregation (Ethernet, Wi-Fi, USB, Bluetooth PAN) + System Tray startup.
     Copyright (c) 2026 FourgeAI LABS. All Rights Reserved.
 #>
 
@@ -12,9 +12,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ServiceName = "EtherBondService"
-$DisplayName = "EtherBond Multi-Ethernet Bonding Service"
+$DisplayName = "EtherBond Multi-Network Bonding Service"
 
-Write-Host "Installing EtherBond v1.00.00 to $InstallDir..." -ForegroundColor Cyan
+Write-Host "Installing EtherBond v1.02.00 to $InstallDir..." -ForegroundColor Cyan
 
 New-Item -ItemType Directory -Path "$InstallDir\Service" -Force | Out-Null
 New-Item -ItemType Directory -Path "$InstallDir\Tray" -Force | Out-Null
@@ -44,17 +44,20 @@ New-Service `
     -Name $ServiceName `
     -BinaryPathName "`"$ServiceExe`"" `
     -DisplayName $DisplayName `
-    -Description "Combines all available physical Ethernet adapters—even on the same router—for faster aggregated throughput and automatic failover. Created by FourgeAI LABS." `
+    -Description "Combines all available network connections (Ethernet, Wi-Fi, USB, Bluetooth)—even on the same router—for faster aggregated throughput and automatic failover. Created by FourgeAI LABS." `
     -StartupType Automatic | Out-Null
 
 # Configure automatic recovery on crash (restart after 5s, 10s, 30s)
 sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
 
-# Equalize interface metrics & enable RSS + SMB Multichannel on physical Ethernet NICs
-Write-Host "Applying same-router multi-Ethernet metric equalization & SMB Multichannel..." -ForegroundColor Cyan
-$ethAdapters = Get-NetAdapter -Physical | Where-Object { $_.Status -eq "Up" -and $_.MediaType -match "802.3" }
-foreach ($nic in $ethAdapters) {
-    Write-Host "  -> Tuning $($nic.Name) ($($nic.LinkSpeed))" -ForegroundColor Gray
+# Equalize interface metrics across all active physical connections (Ethernet, Wi-Fi, USB, Bluetooth)
+Write-Host "Applying multi-network metric equalization & SMB Multichannel across all available adapters..." -ForegroundColor Cyan
+$activeAdapters = Get-NetAdapter | Where-Object {
+    $_.Status -eq "Up" -and
+    $_.InterfaceDescription -notmatch "Hyper-V|VMware|VirtualBox|Loopback|WSL|WireGuard"
+}
+foreach ($nic in $activeAdapters) {
+    Write-Host "  -> Tuning $($nic.Name) ($($nic.InterfaceDescription), $($nic.LinkSpeed))" -ForegroundColor Gray
     Set-NetIPInterface -InterfaceAlias $nic.Name -InterfaceMetric 10 -ErrorAction SilentlyContinue
     Enable-NetAdapterRss -Name $nic.Name -ErrorAction SilentlyContinue
 }
@@ -67,4 +70,4 @@ Start-Service -Name $ServiceName
 $RunKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
 Set-ItemProperty -Path $RunKey -Name "EtherBondTray" -Value "`"$TrayExe`""
 
-Write-Host "EtherBond v1.00.00 installed and running! Service will start automatically at every system boot." -ForegroundColor Green
+Write-Host "EtherBond v1.02.00 installed and running! All active Ethernet, Wi-Fi, USB, and Bluetooth links will bond automatically at boot." -ForegroundColor Green

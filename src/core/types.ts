@@ -5,18 +5,23 @@ export type BondingMode =
   | 'active-passive-failover'
   | 'relay-packet-striping';
 
+export type ConnectionMedium = 'ethernet' | 'wifi' | 'usb' | 'bluetooth';
+
 export type AdapterStatus = 'connected' | 'degraded' | 'disconnected' | 'standby';
 export type AdapterPriority = 1 | 2 | 3 | 4;
 
 export interface EthernetAdapter {
   id: string;
   name: string;
+  medium: ConnectionMedium;
+  mediumDetail: string;
   hardwareName: string;
   macAddress: string;
   ipAddress: string;
   subnetMask: string;
   gateway: string;
   linkSpeedMbps: number;
+  signalStrengthPct?: number;
   enabled: boolean;
   status: AdapterStatus;
   priority: AdapterPriority;
@@ -33,6 +38,8 @@ export interface EthernetAdapter {
   totalUploadedGB: number;
   packetsDispatched: number;
 }
+
+export type NetworkAdapter = EthernetAdapter;
 
 export type RuleAction =
   | 'bond-all'
@@ -113,6 +120,7 @@ export interface AppSettings {
   sameRouterArpIsolation: boolean;
   equalizeInterfaceMetrics: boolean;
   enableSmbMultichannel: boolean;
+  enabledMedia: Record<ConnectionMedium, boolean>;
   localProxyPort: number;
   relayEndpoint: string;
   theme: 'dark' | 'light';

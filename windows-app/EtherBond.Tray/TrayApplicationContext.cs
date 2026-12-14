@@ -49,7 +49,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _trayIcon = new NotifyIcon
         {
             Icon = RenderSpeedIcon(0, 0, 2000),
-            Text = "EtherBond v1.00.00 — Connecting to service...",
+            Text = "EtherBond v1.02.00 — Connecting to service...",
             ContextMenuStrip = contextMenu,
             Visible = true
         };
@@ -105,15 +105,17 @@ public sealed class TrayApplicationContext : ApplicationContext
             prevIcon.Dispose();
         }
 
-        string tooltip = $"EtherBond ({snap.Adapters.Count(a => a.IsUp)} NICs)\n↓ {snap.CombinedDownloadMbps:F1} Mbps | ↑ {snap.CombinedUploadMbps:F1} Mbps";
+        var activeAdapters = snap.Adapters.Where(a => a.IsUp).ToList();
+        var activeMedia = string.Join("/", activeAdapters.Select(a => a.Medium.ToString()).Distinct());
+        string tooltip = $"EtherBond ({activeAdapters.Count}: {activeMedia})\n↓ {snap.CombinedDownloadMbps:F1} | ↑ {snap.CombinedUploadMbps:F1} Mbps";
         _trayIcon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
 
         _statusMenuItem.Text = $"Service: {snap.ServiceStatus} ({snap.ActiveStrategy})";
         _downMenuItem.Text = $"Combined Download: {snap.CombinedDownloadMbps:F1} Mbps";
         _upMenuItem.Text = $"Combined Upload: {snap.CombinedUploadMbps:F1} Mbps";
         _topologyMenuItem.Text = snap.SameRouterDetected
-            ? $"Same-Router Bond Active (GW {snap.SharedGateway})"
-            : $"Active Ethernet Adapters: {snap.Adapters.Count(a => a.IsUp)}";
+            ? $"All-Media Bond ({activeMedia}) · Shared GW {snap.SharedGateway}"
+            : $"Active Network Links ({activeAdapters.Count}): {activeMedia}";
     }
 
     /// <summary>

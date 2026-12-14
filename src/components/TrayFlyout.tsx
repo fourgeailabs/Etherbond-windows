@@ -90,6 +90,7 @@ interface TrayFlyoutProps {
   combinedUpMbps: number;
   capacityMbps: number;
   adapters: EthernetAdapter[];
+  enabledMedia: Record<'ethernet' | 'wifi' | 'usb' | 'bluetooth', boolean>;
   serviceState: ServiceState;
   speedUnit: SpeedUnit;
   trayIconStyle: TrayIconStyle;
@@ -107,6 +108,7 @@ export const TrayFlyout: React.FC<TrayFlyoutProps> = ({
   combinedUpMbps,
   capacityMbps,
   adapters,
+  enabledMedia,
   serviceState,
   speedUnit,
   trayIconStyle,
@@ -121,13 +123,18 @@ export const TrayFlyout: React.FC<TrayFlyoutProps> = ({
   const downFmt = formatSpeed(combinedDownMbps, speedUnit);
   const upFmt = formatSpeed(combinedUpMbps, speedUnit);
   const serviceRunning = serviceState === 'Running';
-  const activeCount = adapters.filter((a) => a.enabled && a.status === 'connected').length;
+  const activeCount = adapters.filter(
+    (a) => a.enabled && a.status === 'connected' && enabledMedia[a.medium]
+  ).length;
+
+  const mediumShort = (m: EthernetAdapter['medium']) =>
+    m === 'wifi' ? 'Wi-Fi' : m === 'usb' ? 'USB' : m === 'bluetooth' ? 'BT' : 'ETH';
 
   return (
     <div
       role="dialog"
       aria-label="Windows System Tray Speed Monitor"
-      className="fixed bottom-4 right-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 shadow-2xl overflow-hidden"
+      className="fixed bottom-4 right-4 z-50 w-[356px] max-w-[calc(100vw-2rem)] rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 shadow-2xl overflow-hidden"
     >
       {/* Tray Flyout Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
@@ -144,7 +151,7 @@ export const TrayFlyout: React.FC<TrayFlyoutProps> = ({
               EtherBond Tray Monitor
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              {serviceState} · {activeCount} Ethernet {activeCount === 1 ? 'NIC' : 'NICs'}
+              {serviceState} · {activeCount} active {activeCount === 1 ? 'link' : 'links'} (All Media)
             </p>
           </div>
         </div>
@@ -186,34 +193,39 @@ export const TrayFlyout: React.FC<TrayFlyoutProps> = ({
         </div>
       </div>
 
-      {/* Same-Router Status Line */}
+      {/* Same-Router & Multi-Media Status Line */}
       <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
         <span className="truncate">
           {isSameRouter
-            ? `Same-Router Pool (GW ${sharedGateway})`
-            : 'Single-Path / Independent Gateways'}
+            ? `All-Media Bond · Shared GW ${sharedGateway}`
+            : 'Multi-Gateway All-Media Pool'}
         </span>
         <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-          {(capacityMbps / 1000).toFixed(1)} Gbps cap
+          {(capacityMbps / 1000).toFixed(2)} Gbps cap
         </span>
       </div>
 
-      {/* Per-NIC Breakdown */}
-      <div className="p-4 space-y-3 max-h-48 overflow-y-auto">
+      {/* Per-Interface Breakdown */}
+      <div className="p-4 space-y-3 max-h-56 overflow-y-auto">
         {adapters.map((nic) => {
           const nicDown = formatSpeed(nic.downloadMbps, speedUnit);
           const nicUp = formatSpeed(nic.uploadMbps, speedUnit);
-          const utilPct = Math.min(100, Math.round((nic.downloadMbps / Math.max(1, nic.linkSpeedMbps * 0.94)) * 100));
-          const isOnline = nic.enabled && nic.status === 'connected';
+          const isOnline = nic.enabled && nic.status === 'connected' && enabledMedia[nic.medium];
+          const utilPct = isOnline
+            ? Math.min(100, Math.round((nic.downloadMbps / Math.max(1, nic.linkSpeedMbps * 0.85)) * 100))
+            : 0;
 
           return (
             <div key={nic.id} className="space-y-1">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex items-center justify-between text-xs gap-2">
                 <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                  {nic.name} <span className="text-slate-400 font-mono">({nic.ipAddress})</span>
+                  {nic.name}{' '}
+                  <span className="text-slate-400 font-mono text-[11px]">
+                    · {mediumShort(nic.medium)}
+                  </span>
                 </span>
                 <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
-                  {isOnline ? `↓${nicDown.value} ↑${nicUp.value}` : 'Offline'}
+                  {isOnline ? `↓${nicDown.value} ↑${nicUp.value}` : !enabledMedia[nic.medium] ? 'Media Off' : 'Offline'}
                 </span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">

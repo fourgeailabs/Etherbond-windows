@@ -1,8 +1,13 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Stops and cleanly uninstalls EtherBondService and restores automatic Windows interface metrics.
+    Stops and cleanly uninstalls EtherBondService (v1.02.00) and restores automatic Windows interface metrics
+    across all Ethernet, Wi-Fi, USB, and Bluetooth adapters.
 #>
+
+param(
+    [switch]$SkipDirRemoval
+)
 
 $ServiceName = "EtherBondService"
 $InstallDir = "$env:ProgramFiles\FourgeAILabs\EtherBond"
@@ -18,13 +23,15 @@ if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
 
 Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "EtherBondTray" -ErrorAction SilentlyContinue
 
-# Restore automatic Windows interface metrics
-$ethAdapters = Get-NetAdapter -Physical | Where-Object { $_.MediaType -match "802.3" }
-foreach ($nic in $ethAdapters) {
+# Restore automatic Windows interface metrics across all active physical media
+$adapters = Get-NetAdapter | Where-Object {
+    $_.InterfaceDescription -notmatch "Hyper-V|VMware|VirtualBox|Loopback|WSL|WireGuard"
+}
+foreach ($nic in $adapters) {
     Set-NetIPInterface -InterfaceAlias $nic.Name -AutomaticMetric Enabled -ErrorAction SilentlyContinue
 }
 
-if (Test-Path $InstallDir) {
+if (-not $SkipDirRemoval -and (Test-Path $InstallDir)) {
     Remove-Item -Path $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 

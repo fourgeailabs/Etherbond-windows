@@ -13,6 +13,7 @@ import {
 import type {
   AppSettings,
   BondingMode,
+  ConnectionMedium,
   ConnectionRule,
   EthernetAdapter,
   NavSection,
@@ -31,11 +32,13 @@ import {
   INITIAL_RULES,
   INITIAL_SETTINGS,
   INITIAL_USAGE_HISTORY,
+  MEDIUM_LABELS,
   WORKLOAD_TARGETS,
   detectSameRouterTopology,
   distributeTraffic,
   formatSpeed,
   generateSeedHistory,
+  isAdapterEligible,
 } from './core/bondingEngine';
 import { downloadWindowsBundleZip } from './core/windowsBundle';
 import { OverviewView } from './components/OverviewView';
@@ -46,7 +49,7 @@ import { ServiceExportView } from './components/ServiceExportView';
 import { SettingsView } from './components/SettingsView';
 import { TrayFlyout, TrayIconGraphic } from './components/TrayFlyout';
 
-const STORAGE_KEY = 'etherbond_state_v1';
+const STORAGE_KEY = 'etherbond_state_v1_01';
 
 interface PersistedState {
   settings: AppSettings;
@@ -68,7 +71,14 @@ function loadPersistedState(): PersistedState {
     }
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
     return {
-      settings: { ...INITIAL_SETTINGS, ...(parsed.settings ?? {}) },
+      settings: {
+        ...INITIAL_SETTINGS,
+        ...(parsed.settings ?? {}),
+        enabledMedia: {
+          ...INITIAL_SETTINGS.enabledMedia,
+          ...(parsed.settings?.enabledMedia ?? {}),
+        },
+      },
       bondingMode: parsed.bondingMode ?? 'same-router-multipath',
       adapters:
         Array.isArray(parsed.adapters) && parsed.adapters.length > 0
@@ -119,7 +129,7 @@ export default function App() {
   const [eventLogs, setEventLogs] = useState<NetworkEventLog[]>(INITIAL_EVENT_LOGS);
 
   const [samples, setSamples] = useState<ThroughputSample[]>(() =>
-    generateSeedHistory(initial.adapters, initial.bondingMode)
+    generateSeedHistory(initial.adapters, initial.bondingMode, initial.settings.enabledMedia)
   );
 
   const tickCounterRef = useRef(40);
@@ -185,7 +195,8 @@ export default function App() {
         target.downMbps,
         target.upMbps,
         serviceRunning,
-        tickCounterRef.current
+        tickCounterRef.current,
+        settings.enabledMedia
       );
 
       setAdapters(updatedAdapters);
@@ -210,16 +221,21 @@ export default function App() {
           combinedUpMbps,
           perAdapterDown,
           perAdapterUp,
-          activeAdapters: updatedAdapters.filter((a) => a.enabled && a.status === 'connected').length,
+          activeAdapters: updatedAdapters.filter((a) =>
+            isAdapterEligible(a, settings.enabledMedia)
+          ).length,
         },
       ]);
     };
 
     const intervalId = window.setInterval(runTick, Math.max(500, settings.pollingIntervalMs));
     return () => window.clearInterval(intervalId);
-  }, [bondingMode, workload, serviceState, settings.pollingIntervalMs]);
+  }, [bondingMode, workload, serviceState, settings.pollingIntervalMs, settings.enabledMedia]);
 
-  const topology = useMemo(() => detectSameRouterTopology(adapters), [adapters]);
+  const topology = useMemo(
+    () => detectSameRouterTopology(adapters, settings.enabledMedia),
+    [adapters, settings.enabledMedia]
+  );
   const combinedDownMbps = useMemo(
     () => Number(adapters.reduce((sum, a) => sum + a.downloadMbps, 0).toFixed(1)),
     [adapters]
@@ -234,7 +250,6 @@ export default function App() {
 
   const handleChangeWorkload = (nextProfile: WorkloadProfile) => {
     setWorkload(nextProfile);
-    // Immediately reflect new workload without waiting for interval
     tickCounterRef.current += 1;
     const target = WORKLOAD_TARGETS[nextProfile];
     const { updatedAdapters, combinedDownMbps: dMbps, combinedUpMbps: uMbps } = distributeTraffic(
@@ -243,7 +258,8 @@ export default function App() {
       target.downMbps,
       target.upMbps,
       serviceState === 'Running',
-      tickCounterRef.current
+      tickCounterRef.current,
+      settings.enabledMedia
     );
     setAdapters(updatedAdapters);
     const now = Date.now();
@@ -264,7 +280,9 @@ export default function App() {
         combinedUpMbps: uMbps,
         perAdapterDown,
         perAdapterUp,
-        activeAdapters: updatedAdapters.filter((a) => a.enabled && a.status === 'connected').length,
+        activeAdapters: updatedAdapters.filter((a) =>
+          isAdapterEligible(a, settings.enabledMedia)
+        ).length,
       },
     ]);
   };
@@ -304,30 +322,112 @@ export default function App() {
     });
   };
 
-  const handleAddAdapter = () => {
-    if (adapters.length >= 4) return;
-    const nextNum = adapters.length + 1;
+  const handleToggleMedium = (medium: ConnectionMedium) => {
+    setSettings((prev) => {
+      const nextVal = !prev.enabledMedia[medium];
+      appendEvent(
+        nextVal ? 'recovery' : 'warning',
+        'Bonding',
+        `${MEDIUM_LABELS[medium]} Media Pool`,
+        nextVal
+          ? `Re-enabled all ${MEDIUM_LABELS[medium]} connections in the Windows bonding pool.`
+          : `Paused all ${MEDIUM_LABELS[medium]} connections. Traffic redistributed across surviving active media.`
+      );
+      return {
+        ...prev,
+        enabledMedia: {
+          ...prev.enabledMedia,
+          [medium]: nextVal,
+        },
+      };
+    });
+  };
+
+  const handleAddAdapter = (medium: ConnectionMedium) => {
+    if (adapters.length >= 8) return;
+    const sameMediumCount = adapters.filter((a) => a.medium === medium).length + 1;
+    const octet = 110 + adapters.length;
+
+    const presets: Record<
+      ConnectionMedium,
+      {
+        name: string;
+        mediumDetail: string;
+        hardwareName: string;
+        ip: string;
+        gw: string;
+        speed: number;
+        priority: 1 | 2 | 3;
+        latency: number;
+        signal?: number;
+      }
+    > = {
+      ethernet: {
+        name: `Ethernet ${sameMediumCount}`,
+        mediumDetail: '2.5GbE Wired LAN',
+        hardwareName: 'ASIX USB-C to 2.5GbE Ethernet Adapter',
+        ip: `192.168.1.${octet}`,
+        gw: '192.168.1.1',
+        speed: 2500,
+        priority: 1,
+        latency: 1.6,
+      },
+      wifi: {
+        name: `Wi-Fi ${sameMediumCount}`,
+        mediumDetail: '5 GHz · Wi-Fi 6 · 88% signal',
+        hardwareName: 'TP-Link Archer AX1800 USB Wi-Fi Adapter',
+        ip: `192.168.1.${octet}`,
+        gw: '192.168.1.1',
+        speed: 1200,
+        priority: 2,
+        latency: 3.8,
+        signal: 88,
+      },
+      usb: {
+        name: `USB Tether ${sameMediumCount}`,
+        mediumDetail: 'USB-C RNDIS Mobile Uplink',
+        hardwareName: 'Apple Mobile Device USB Ethernet',
+        ip: `172.20.10.${sameMediumCount + 2}`,
+        gw: '172.20.10.1',
+        speed: 480,
+        priority: 2,
+        latency: 19.4,
+      },
+      bluetooth: {
+        name: `Bluetooth PAN ${sameMediumCount}`,
+        mediumDetail: 'Bluetooth 5.3 PAN · 81% signal',
+        hardwareName: 'Bluetooth Device (Personal Area Network)',
+        ip: `192.168.44.${octet}`,
+        gw: '192.168.44.1',
+        speed: 24,
+        priority: 3,
+        latency: 29.0,
+        signal: 81,
+      },
+    };
+
+    const p = presets[medium];
     const newNic: EthernetAdapter = {
-      id: `eth-${Date.now()}`,
-      name: `Ethernet ${nextNum}`,
-      hardwareName:
-        nextNum === 3
-          ? 'ASIX USB-C to 2.5GbE Ethernet Adapter'
-          : 'Intel(R) X550-T2 10GbE Port #2',
-      macAddress: `9C:6B:00:4F:2${nextNum}:A${nextNum}`,
-      ipAddress: `192.168.1.${103 + nextNum}`,
+      id: `${medium}-${Date.now()}`,
+      name: p.name,
+      medium,
+      mediumDetail: p.mediumDetail,
+      hardwareName: p.hardwareName,
+      macAddress: `9C:6B:00:4F:${String(octet).slice(-2)}:A${sameMediumCount}`,
+      ipAddress: p.ip,
       subnetMask: '255.255.255.0',
-      gateway: '192.168.1.1',
-      linkSpeedMbps: nextNum === 3 ? 2500 : 1000,
+      gateway: p.gw,
+      linkSpeedMbps: p.speed,
+      signalStrengthPct: p.signal,
       enabled: true,
       status: 'connected',
-      priority: 2,
-      weight: 50,
-      interfaceMetric: 10,
+      priority: p.priority,
+      weight: medium === 'bluetooth' ? 10 : medium === 'usb' ? 20 : 35,
+      interfaceMetric: medium === 'ethernet' || medium === 'wifi' ? 10 : 15,
       mtu: 1500,
-      rssEnabled: true,
-      smbMultichannel: true,
-      latencyMs: 1.8,
+      rssEnabled: medium === 'ethernet' || medium === 'wifi',
+      smbMultichannel: medium === 'ethernet',
+      latencyMs: p.latency,
       packetLossPct: 0,
       downloadMbps: 0,
       uploadMbps: 0,
@@ -335,12 +435,13 @@ export default function App() {
       totalUploadedGB: 0,
       packetsDispatched: 0,
     };
+
     setAdapters((prev) => [...prev, newNic]);
     appendEvent(
       'info',
-      'Same-Router',
+      'Bonding',
       newNic.name,
-      `Detected new Ethernet adapter ${newNic.name} (${newNic.ipAddress}) on shared router gateway ${newNic.gateway}. Added to active bond pool.`
+      `Added ${MEDIUM_LABELS[medium]} adapter ${newNic.name} (${newNic.ipAddress}, GW ${newNic.gateway}) to active all-media bond pool.`
     );
   };
 
@@ -623,12 +724,14 @@ export default function App() {
           {activeNav === 'overview' && (
             <OverviewView
               adapters={adapters}
+              enabledMedia={settings.enabledMedia}
               samples={samples}
               combinedDownMbps={combinedDownMbps}
               combinedUpMbps={combinedUpMbps}
               capacityMbps={topology.totalLinkCapacityMbps}
               isSameRouter={topology.isSameRouter}
               sharedGateway={topology.sharedGateway}
+              mediaCounts={topology.mediaCounts}
               bondingMode={bondingMode}
               serviceState={serviceState}
               speedUnit={settings.speedUnit}
@@ -643,6 +746,7 @@ export default function App() {
           {activeNav === 'adapters' && (
             <AdaptersView
               adapters={adapters}
+              enabledMedia={settings.enabledMedia}
               bondingMode={bondingMode}
               speedUnit={settings.speedUnit}
               isSameRouter={topology.isSameRouter}
@@ -651,6 +755,7 @@ export default function App() {
                 setBondingMode(mode);
                 appendEvent('info', 'Bonding', 'Bond Pool', `Switched traffic distribution strategy to ${mode}.`);
               }}
+              onToggleMedium={handleToggleMedium}
               onUpdateAdapter={handleUpdateAdapter}
               onAddAdapter={handleAddAdapter}
               onRemoveAdapter={handleRemoveAdapter}
@@ -709,6 +814,7 @@ export default function App() {
         combinedUpMbps={combinedUpMbps}
         capacityMbps={topology.totalLinkCapacityMbps}
         adapters={adapters}
+        enabledMedia={settings.enabledMedia}
         serviceState={serviceState}
         speedUnit={settings.speedUnit}
         trayIconStyle={settings.trayIconStyle}

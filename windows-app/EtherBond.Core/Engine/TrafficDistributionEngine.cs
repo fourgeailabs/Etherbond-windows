@@ -7,10 +7,11 @@ using EtherBond.Core.Models;
 namespace EtherBond.Core.Engine;
 
 /// <summary>
-/// Core multi-NIC traffic distribution engine.
-/// Discovers all physical Ethernet adapters (including multiple NICs plugged into the same router),
-/// scores healthy endpoints using priority, weight, real-time saturation, and latency,
-/// and selects the optimal source IP endpoint for explicit outbound socket binding with sub-second failover.
+/// Core all-network traffic distribution engine (v1.01.00).
+/// Discovers ALL active physical network adapters across Ethernet, Wi-Fi (802.11),
+/// USB (RNDIS / NCM / USB Tethering & Dongles), and Bluetooth PAN,
+/// balances traffic across shared same-router gateways and multi-ISP gateways,
+/// and enforces sub-second automatic failover.
 /// </summary>
 public sealed class TrafficDistributionEngine
 {
@@ -20,7 +21,58 @@ public sealed class TrafficDistributionEngine
 
     public IReadOnlyCollection<ActiveNicEndpoint> Endpoints => _endpoints.Values.ToArray();
 
-    public void RefreshPhysicalEthernetAdapters(BondConfig config)
+    public static AdapterMedium? ClassifyAdapterMedium(NetworkInterface nic)
+    {
+        var desc = nic.Description ?? string.Empty;
+        var name = nic.Name ?? string.Empty;
+
+        // Exclude purely virtual/loopback/tunnel stubs so only real transport links are bonded
+        if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+            return null;
+
+        if (desc.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("VMware", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("WSL", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("Loopback", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("WireGuard", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("TAP-Windows", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        // Bluetooth PAN detection
+        if (desc.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("BthPan", StringComparison.OrdinalIgnoreCase))
+            return AdapterMedium.Bluetooth;
+
+        // Wi-Fi detection
+        if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ||
+            desc.Contains("Wi-Fi", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("Wireless", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("802.11", StringComparison.OrdinalIgnoreCase))
+            return AdapterMedium.WiFi;
+
+        // USB Tethering / RNDIS / USB-C LAN dongle detection
+        if (desc.Contains("USB", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("RNDIS", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("Remote NDIS", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("Apple Mobile Device", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("Android", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("USB", StringComparison.OrdinalIgnoreCase))
+            return AdapterMedium.Usb;
+
+        // Standard wired Ethernet
+        if (nic.NetworkInterfaceType is
+            NetworkInterfaceType.Ethernet or
+            NetworkInterfaceType.GigabitEthernet or
+            NetworkInterfaceType.FastEthernetT or
+            NetworkInterfaceType.Ethernet3Megabit)
+            return AdapterMedium.Ethernet;
+
+        return null;
+    }
+
+    public void RefreshPhysicalAdapters(BondConfig config)
     {
         var discoveredIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -29,19 +81,8 @@ public sealed class TrafficDistributionEngine
             if (nic.OperationalStatus != OperationalStatus.Up)
                 continue;
 
-            bool isEthernet = nic.NetworkInterfaceType is
-                NetworkInterfaceType.Ethernet or
-                NetworkInterfaceType.GigabitEthernet or
-                NetworkInterfaceType.FastEthernetT or
-                NetworkInterfaceType.Ethernet3Megabit;
-
-            if (!isEthernet)
-                continue;
-
-            // Skip virtual/loopback/VPN adapters so only physical Ethernet links are bonded
-            if (nic.Description.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
-                nic.Description.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
-                nic.Description.Contains("Loopback", StringComparison.OrdinalIgnoreCase))
+            var medium = ClassifyAdapterMedium(nic);
+            if (medium is null || !config.EnabledMedia.IsAllowed(medium.Value))
                 continue;
 
             var ipProps = nic.GetIPProperties();
@@ -65,17 +106,37 @@ public sealed class TrafficDistributionEngine
 
             discoveredIds.Add(nic.Id);
 
+            long speedMbps = nic.Speed > 0
+                ? Math.Max(3, nic.Speed / 1_000_000)
+                : medium.Value switch
+                {
+                    AdapterMedium.Bluetooth => 24,
+                    AdapterMedium.Usb => 480,
+                    AdapterMedium.WiFi => 866,
+                    _ => 1000
+                };
+
+            int defaultPriority = medium.Value switch
+            {
+                AdapterMedium.Ethernet => 1,
+                AdapterMedium.WiFi => 2,
+                AdapterMedium.Usb => 2,
+                AdapterMedium.Bluetooth => 3,
+                _ => 2
+            };
+
             _endpoints.AddOrUpdate(
                 nic.Id,
                 _ => new ActiveNicEndpoint
                 {
                     Id = nic.Id,
                     Name = nic.Name,
+                    Medium = medium.Value,
                     LocalIp = ipv4,
                     Gateway = gateway,
-                    LinkSpeedMbps = Math.Max(100, nic.Speed / 1_000_000),
-                    Priority = rule?.Priority ?? 1,
-                    Weight = Math.Clamp(rule?.Weight ?? 50, 1, 100),
+                    LinkSpeedMbps = speedMbps,
+                    Priority = rule?.Priority ?? defaultPriority,
+                    Weight = Math.Clamp(rule?.Weight ?? 40, 1, 100),
                     IsHealthy = true
                 },
                 (_, existing) =>
@@ -86,7 +147,7 @@ public sealed class TrafficDistributionEngine
                 });
         }
 
-        // Remove disconnected adapters immediately for seamless failover
+        // Remove disconnected or disabled media adapters immediately for seamless failover
         foreach (var existingId in _endpoints.Keys)
         {
             if (!discoveredIds.Contains(existingId))
@@ -101,6 +162,7 @@ public sealed class TrafficDistributionEngine
         var grouped = _endpoints.Values
             .Where(e => e.IsHealthy)
             .GroupBy(e => e.Gateway)
+            .OrderByDescending(g => g.Count())
             .FirstOrDefault(g => g.Count() >= 2);
 
         return grouped is not null ? (true, grouped.Key) : (false, null);
@@ -125,33 +187,33 @@ public sealed class TrafficDistributionEngine
             return healthy
                 .OrderBy(e => e.Priority)
                 .ThenBy(e => e.LatencyMs)
-                .ThenByDescending(e => e.LinkSpeedMbps)
+                .ThenByDescending(e => e.EffectivePayloadMbps)
                 .First();
         }
 
         if (strategy == BondingStrategy.WeightedLeastLoaded)
         {
-            // Pick adapter with highest remaining capacity-to-priority score
             return healthy
                 .OrderByDescending(e =>
                 {
                     double priorityFactor = e.Priority switch { 1 => 1.0, 2 => 0.72, 3 => 0.45, _ => 0.25 };
-                    double headroom = Math.Max(0.05, 1.0 - (e.CurrentLoadMbps / Math.Max(1.0, e.LinkSpeedMbps * 0.94)));
+                    double headroom = Math.Max(0.05, 1.0 - (e.CurrentLoadMbps / Math.Max(1.0, e.EffectivePayloadMbps)));
                     double latencyFactor = 1.0 / Math.Max(0.5, e.LatencyMs);
                     return headroom * e.Weight * priorityFactor * latencyFactor;
                 })
                 .First();
         }
 
-        // Same-Router Multi-Path Flow Striping: weighted round-robin with saturation spillover
-        var nonSaturated = healthy.Where(e => e.CurrentLoadMbps < e.LinkSpeedMbps * 0.88).ToList();
+        // Multi-Path Flow Striping across all available media with saturation spillover
+        var nonSaturated = healthy.Where(e => e.CurrentLoadMbps < e.EffectivePayloadMbps * 0.90).ToList();
         var candidates = nonSaturated.Count > 0 ? nonSaturated : healthy;
 
         var weightedPool = new List<ActiveNicEndpoint>();
         foreach (var nic in candidates.OrderBy(e => e.Priority))
         {
             double priorityFactor = nic.Priority switch { 1 => 1.0, 2 => 0.72, 3 => 0.45, _ => 0.25 };
-            int slots = Math.Max(1, (int)Math.Round((nic.Weight / 10.0) * priorityFactor));
+            double capacityScale = Math.Clamp(nic.EffectivePayloadMbps / 500.0, 0.25, 4.0);
+            int slots = Math.Max(1, (int)Math.Round((nic.Weight / 12.0) * priorityFactor * capacityScale));
             for (int i = 0; i < slots; i++)
                 weightedPool.Add(nic);
         }

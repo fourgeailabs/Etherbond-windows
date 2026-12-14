@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, Download, Play, RefreshCw, Square } from 'lucide-react';
+import { Check, Copy, Download, Play, RefreshCw, Square, Terminal } from 'lucide-react';
 import type {
   AppSettings,
   BondingMode,
@@ -26,6 +26,27 @@ interface ServiceExportViewProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
 }
 
+const GITHUB_BUILD_COMMANDS = [
+  {
+    id: 'gh-cli',
+    label: 'GitHub CLI — Build Setup .exe & Publish GitHub Release',
+    command: `gh workflow run build-windows.yml -f version=${APP_VERSION} -f create_release=true`,
+    note: `Triggers .github/workflows/build-windows.yml on windows-latest and attaches EtherBond-Setup-v${APP_VERSION}-x64.exe directly to Releases.`,
+  },
+  {
+    id: 'git-tag',
+    label: 'Git Tag Push — Auto-Build & Attach .exe to Release',
+    command: `git tag v${APP_VERSION} && git push origin v${APP_VERSION}`,
+    note: 'Automatically runs the Inno Setup compiler on GitHub and publishes the one-click Windows installer + SHA256SUMS.txt.',
+  },
+  {
+    id: 'local-ps1',
+    label: 'Local Windows PowerShell — Build Setup .exe Directly',
+    command: `.\\windows-app\\scripts\\build-installer.ps1 -Version ${APP_VERSION}`,
+    note: `Compiles dist-windows\\EtherBond-Setup-v${APP_VERSION}-x64.exe locally (requires .NET 8 SDK and Inno Setup 6).`,
+  },
+];
+
 export const ServiceExportView: React.FC<ServiceExportViewProps> = ({
   serviceState,
   bondingMode,
@@ -49,6 +70,7 @@ export const ServiceExportView: React.FC<ServiceExportViewProps> = ({
 
   const [selectedFileId, setSelectedFileId] = useState(sourceFiles[0].id);
   const [copied, setCopied] = useState(false);
+  const [copiedCmdId, setCopiedCmdId] = useState<string | null>(null);
   const [downloadNote, setDownloadNote] = useState<string | null>(null);
 
   const currentFile =
@@ -64,10 +86,20 @@ export const ServiceExportView: React.FC<ServiceExportViewProps> = ({
     }
   };
 
+  const handleCopyCommand = async (id: string, cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+    } catch {
+      // Fallback in headless/non-secure clipboard contexts
+    }
+    setCopiedCmdId(id);
+    setTimeout(() => setCopiedCmdId((prev) => (prev === id ? null : prev)), 1800);
+  };
+
   const handleDownloadZip = () => {
     const fileCount = downloadWindowsBundleZip(bondingMode, settings, adapters, rules);
     setDownloadNote(
-      `Downloaded EtherBond-v${APP_VERSION}-Windows-Source-Bundle.zip (${fileCount} files, including your live appsettings.json).`
+      `Downloaded EtherBond-v${APP_VERSION}-Windows-Source-Bundle.zip (${fileCount} files, including GitHub Actions .exe workflow, Inno Setup script, and live appsettings.json).`
     );
   };
 
@@ -171,15 +203,79 @@ export const ServiceExportView: React.FC<ServiceExportViewProps> = ({
         </div>
       </section>
 
+      {/* GitHub Automated Windows Setup (.exe) Build Commands */}
+      <section className="rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="max-w-3xl">
+            <div className="flex items-center gap-2">
+              <Terminal className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50">
+                GitHub Automated Windows Installer (.exe) Build Commands
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+              Run either GitHub command below to compile{' '}
+              <span className="font-mono text-slate-700 dark:text-slate-200">
+                EtherBond-Setup-v{APP_VERSION}-x64.exe
+              </span>{' '}
+              automatically via Inno Setup 6 and publish it to GitHub Releases so end users can double-click and install with zero command-line steps.
+            </p>
+          </div>
+          <span className="font-mono text-xs text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+            Output: Setup .exe + Portable .zip
+          </span>
+        </div>
+
+        <div className="space-y-3 pt-5">
+          {GITHUB_BUILD_COMMANDS.map((item) => {
+            const isCopied = copiedCmdId === item.id;
+            return (
+              <div
+                key={item.id}
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D14] p-4 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {item.label}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {item.note}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyCommand(item.id, item.command)}
+                    aria-label={`Copy command: ${item.label}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-300/80 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {isCopied ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {isCopied ? 'Copied Command' : 'Copy Command'}
+                  </button>
+                </div>
+
+                <code className="block rounded-md bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-xs font-mono text-sky-700 dark:text-sky-300 break-all">
+                  {item.command}
+                </code>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Downloadable Complete Windows C#/.NET 8 Solution & Installer */}
       <section className="rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-5 border-b border-slate-200 dark:border-slate-800">
           <div className="max-w-2xl">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50">
-              Native Windows C# (.NET 8) Service & Tray App Package
+              Native Windows C# (.NET 8) Solution, Inno Setup & GitHub Workflow
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-              Export the complete Visual Studio / .NET 8 solution (EtherBond.Core, EtherBond.Service, EtherBond.Tray), PowerShell boot-service installer, README, LICENSE, and your live customized appsettings.json.
+              Export the complete GitHub-ready Windows repository (EtherBond.Core, EtherBond.Service, EtherBond.Tray, Inno Setup .exe script, GitHub Actions workflow, README, LICENSE, and your live customized appsettings.json).
             </p>
           </div>
 

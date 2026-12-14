@@ -40,10 +40,10 @@ public sealed class BondingWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("EtherBondService v1.00.00 starting at system boot (FourgeAI LABS).");
+        _logger.LogInformation("EtherBondService v1.02.00 starting at system boot (FourgeAI LABS — All-Network Aggregation).");
 
         var cfg = _config.CurrentValue;
-        _engine.RefreshPhysicalEthernetAdapters(cfg);
+        _engine.RefreshPhysicalAdapters(cfg);
 
         if (cfg.EqualizeInterfaceMetrics || cfg.EnableSmbMultichannel)
         {
@@ -59,7 +59,7 @@ public sealed class BondingWorker : BackgroundService
             try
             {
                 var currentCfg = _config.CurrentValue;
-                _engine.RefreshPhysicalEthernetAdapters(currentCfg);
+                _engine.RefreshPhysicalAdapters(currentCfg);
                 await SampleTelemetryAndHealthAsync(currentCfg, stoppingToken);
             }
             catch (Exception ex)
@@ -128,6 +128,7 @@ public sealed class BondingWorker : BackgroundService
             telemetryList.Add(new AdapterTelemetry(
                 ep.Id,
                 ep.Name,
+                ep.Medium,
                 nic.Description,
                 ep.LocalIp.ToString(),
                 ep.Gateway,

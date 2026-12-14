@@ -335,7 +335,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             About EtherBond
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Multi-Ethernet Windows Bonding Service & System Tray Speed Monitor
+            All-Network Windows Bonding Service (Ethernet, Wi-Fi, USB, Bluetooth) &amp; System Tray Speed Monitor
           </p>
         </div>
 
