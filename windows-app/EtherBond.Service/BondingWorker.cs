@@ -75,11 +75,23 @@ public sealed class BondingWorker : BackgroundService
         _logger.LogInformation("EtherBondService v1.03.00 starting at system boot (FourgeAI LABS, All-Network Aggregation + Local Dashboard).");
 
         var cfg = _config.CurrentValue;
-        _engine.RefreshPhysicalAdapters(cfg);
 
-        if (cfg.EqualizeInterfaceMetrics || cfg.EnableSmbMultichannel)
+        // Startup adapter scan and Windows optimizations run before the first
+        // await, so an exception escaping here would fault ExecuteAsync itself.
+        // Contain it: a bad adapter enumeration or a failed optimization must
+        // degrade bonding, never stop the service (and with it the dashboard).
+        try
         {
-            ApplyWindowsMultiNicOptimizations(cfg);
+            _engine.RefreshPhysicalAdapters(cfg);
+
+            if (cfg.EqualizeInterfaceMetrics || cfg.EnableSmbMultichannel)
+            {
+                ApplyWindowsMultiNicOptimizations(cfg);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "EtherBond startup adapter scan or optimization failed; the service, proxy, and dashboard will still run, but bonding may be degraded until the next restart.");
         }
 
         // Launch Named Pipe telemetry server & Multi-Path proxy concurrently
@@ -113,7 +125,16 @@ public sealed class BondingWorker : BackgroundService
                 _logger.LogError(ex, "Error in EtherBond telemetry/health loop.");
             }
 
-            await Task.Delay(Math.Clamp(_config.CurrentValue.TelemetryIntervalMs, 250, 2000), stoppingToken);
+            try
+            {
+                await Task.Delay(Math.Clamp(_config.CurrentValue.TelemetryIntervalMs, 250, 2000), stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // Service is stopping; exit the loop quietly instead of
+                // faulting ExecuteAsync during shutdown.
+                break;
+            }
         }
     }
 

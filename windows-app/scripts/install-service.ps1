@@ -14,6 +14,14 @@ $ErrorActionPreference = "Stop"
 $ServiceName = "EtherBondService"
 $DisplayName = "EtherBond Multi-Network Bonding Service"
 
+# Log everything to a file. The Inno installer runs this script hidden and
+# does not check its exit code, so without a log a registration failure leaves
+# no trace anywhere: the install appears to succeed and the PC simply has no
+# EtherBondService. The transcript is that trace.
+$InstallLogPath = "$env:ProgramData\EtherBond\install-service.log"
+New-Item -ItemType Directory -Path (Split-Path $InstallLogPath) -Force | Out-Null
+Start-Transcript -Path $InstallLogPath -Append | Out-Null
+
 Write-Host "Installing EtherBond v1.03.00 to $InstallDir..." -ForegroundColor Cyan
 
 New-Item -ItemType Directory -Path "$InstallDir\Service" -Force | Out-Null
@@ -99,11 +107,41 @@ foreach ($nic in $activeAdapters) {
 }
 Set-SmbClientConfiguration -EnableMultiChannel $true -Confirm:$false -ErrorAction SilentlyContinue
 
-# Start boot service immediately
-Start-Service -Name $ServiceName
+# Start boot service immediately, then verify it actually reached Running.
+# A registered service that failed to start used to pass silently here, and the
+# installer then claimed success while http://localhost:3000 refused every
+# connection. Report the truth instead.
+Write-Host "Starting $ServiceName..." -ForegroundColor Cyan
+try {
+    Start-Service -Name $ServiceName -ErrorAction Stop
+}
+catch {
+    Write-Warning "Start-Service reported: $($_.Exception.Message)"
+}
+$serviceStatus = (Get-Service -Name $ServiceName).Status
+for ($i = 0; $i -lt 10 -and $serviceStatus -ne "Running"; $i++) {
+    Start-Sleep -Seconds 1
+    $serviceStatus = (Get-Service -Name $ServiceName).Status
+}
+$serviceRunning = $serviceStatus -eq "Running"
+if (-not $serviceRunning) {
+    Write-Warning "$ServiceName is NOT running (status: $serviceStatus). The Web Dashboard at http://localhost:3000 will not load until the service runs. Check Windows Logs, Application in Event Viewer for EtherBondService errors, then try: Start-Service $ServiceName"
+}
 
 # Register System Tray app to launch automatically on user login
 $RunKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
 Set-ItemProperty -Path $RunKey -Name "EtherBondTray" -Value "`"$TrayExe`""
 
-Write-Host "EtherBond v1.03.00 installed and running! All active Ethernet, Wi-Fi, USB, and Bluetooth links will bond automatically at boot." -ForegroundColor Green
+if ($serviceRunning) {
+    Write-Host "EtherBond v1.03.00 installed and running! All active Ethernet, Wi-Fi, USB, and Bluetooth links will bond automatically at boot." -ForegroundColor Green
+} else {
+    Write-Warning "EtherBond v1.03.00 is installed, but $ServiceName is not running yet (status: $serviceStatus). See the warning above."
+}
+
+Stop-Transcript | Out-Null
+if (-not $serviceRunning) {
+    # Exit nonzero so any caller that does check can tell registration or
+    # startup failed. The Inno installer additionally verifies the service
+    # exists after this script runs and reports the failure visibly.
+    exit 1
+}

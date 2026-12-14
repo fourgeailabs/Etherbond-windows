@@ -72,6 +72,30 @@ Filename: "{app}\Tray\{#MyTrayExeName}"; Description: "Launch EtherBond System T
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\uninstall-service.ps1"" -SkipDirRemoval"; RunOnceId: "RemoveEtherBondService"; Flags: runhidden waituntilterminated
 
 [Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    { The [Run] entry above registers EtherBondService by running
+      install-service.ps1 hidden, and Inno does not check that entry's exit
+      code. A failure there used to finish the install silently with no
+      service on the PC at all and http://localhost:3000 refusing every
+      connection. Verify the service really exists and say so loudly if not. }
+    ResultCode := -1;
+    if (not Exec('sc.exe', 'query EtherBondService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+    begin
+      Log('EtherBondService registration check failed: sc.exe query exit code ' + IntToStr(ResultCode));
+      MsgBox('EtherBond was installed, but the EtherBondService Windows service is not registered, so the Web Dashboard at http://localhost:3000 will not work yet.' + #13#10#13#10 +
+        'Details were logged to C:\ProgramData\EtherBond\install-service.log.' + #13#10#13#10 +
+        'To fix it, open Windows PowerShell as Administrator and run:' + #13#10 +
+        'powershell -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}') + '\scripts\install-service.ps1" -InstallDir "' + ExpandConstant('{app}') + '"',
+        mbError, MB_OK);
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;

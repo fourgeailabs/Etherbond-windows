@@ -1,5 +1,5 @@
 using System.Net;
-using System.Net.Sockets;
+using System.Net.NetworkInformation;
 using EtherBond.Core.Engine;
 using EtherBond.Core.Models;
 using EtherBond.Service;
@@ -18,6 +18,17 @@ builder.Services.AddWindowsService(options =>
     options.ServiceName = "EtherBondService";
 });
 
+// Defence in depth: a failure inside the bonding worker must never take the
+// whole host down with it. In .NET 8 the default BackgroundService exception
+// behaviour is StopHost, so one escaped worker exception used to kill Kestrel
+// as well and http://localhost:3000 refused every connection even though the
+// real fault was in bonding, not in the dashboard. The worker logs its own
+// failures loudly, so ignoring the exception here does not hide it.
+builder.Services.Configure<HostOptions>(options =>
+{
+    options.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore;
+});
+
 builder.Services.Configure<BondConfig>(builder.Configuration.GetSection("EtherBond"));
 builder.Services.AddSingleton<TrafficDistributionEngine>();
 builder.Services.AddSingleton<MultiPathProxyServer>();
@@ -31,19 +42,30 @@ var dashboardPort = Math.Clamp(
 
 // Bind strictly to local loopback (IPv4 + IPv6) so http://localhost:3000 and http://127.0.0.1:3000
 // work seamlessly on Windows without exposing the dashboard to external LAN/WAN interfaces.
+// The IPv6 listener is only registered when an IPv6 loopback address actually
+// exists on this machine: Kestrel Listen calls only record options and do not
+// bind until the host starts, so a try/catch around Listen cannot catch a bind
+// failure. On a host with IPv6 disabled, attempting to bind ::1 would fail the
+// entire host startup, including the IPv4 dashboard. Checking for a real ::1
+// unicast address first avoids that startup killer.
+var hasIPv6Loopback = false;
+try
+{
+    hasIPv6Loopback = NetworkInterface.GetAllNetworkInterfaces()
+        .Any(ni => ni.GetIPProperties().UnicastAddresses
+            .Any(ua => ua.Address.Equals(IPAddress.IPv6Loopback)));
+}
+catch
+{
+    hasIPv6Loopback = false;
+}
+
 builder.WebHost.ConfigureKestrel(kestrel =>
 {
     kestrel.Listen(IPAddress.Loopback, dashboardPort);
-    if (Socket.OSSupportsIPv6)
+    if (hasIPv6Loopback)
     {
-        try
-        {
-            kestrel.Listen(IPAddress.IPv6Loopback, dashboardPort);
-        }
-        catch
-        {
-            // Fall back cleanly to IPv4 loopback when IPv6 loopback is disabled on the host.
-        }
+        kestrel.Listen(IPAddress.IPv6Loopback, dashboardPort);
     }
 });
 
@@ -107,7 +129,7 @@ else
             <html lang="en">
             <head>
               <meta charset="utf-8" />
-              <title>EtherBond v1.03.00 — Local Service Status</title>
+              <title>EtherBond v1.03.00: Local Service Status</title>
               <meta http-equiv="refresh" content="2" />
               <style>
                 body { font-family: Segoe UI, system-ui, sans-serif; background: #0b0f17; color: #e2e8f0; margin: 0; padding: 40px; }
