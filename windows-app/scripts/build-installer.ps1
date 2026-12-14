@@ -23,9 +23,13 @@ New-Item -ItemType Directory -Path "$StagingDir\Service\wwwroot" -Force | Out-Nu
 New-Item -ItemType Directory -Path "$StagingDir\Tray" -Force | Out-Null
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
-# 1. Build the React Web Dashboard (dist/) and bundle into Service/wwwroot
+# 1. Build the React Web Dashboard (dist/). It is copied into Service/wwwroot
+#    only AFTER the Service publish completes (step 2 below): dotnet publish for
+#    a Web SDK project manages the wwwroot of its own output folder, so a bundle
+#    staged there before publish is not guaranteed to survive publish.
+$WebDistDir = $null
 if (Test-Path (Join-Path $RepoRoot "package.json")) {
-    Write-Host "Building embedded Web Dashboard UI (dist -> Service/wwwroot)..." -ForegroundColor Cyan
+    Write-Host "Building embedded Web Dashboard UI (dist/)..." -ForegroundColor Cyan
     Push-Location $RepoRoot
     try {
         if (Test-Path (Join-Path $RepoRoot "package-lock.json")) {
@@ -46,7 +50,6 @@ if (Test-Path (Join-Path $RepoRoot "package.json")) {
     if (-not (Test-Path (Join-Path $WebDistDir "index.html"))) {
         throw "Expected compiled web dashboard at $WebDistDir\index.html"
     }
-    Copy-Item -Path "$WebDistDir\*" -Destination "$StagingDir\Service\wwwroot\" -Recurse -Force
 }
 
 # 2. Restore & publish self-contained win-x64 binaries
@@ -59,6 +62,24 @@ dotnet publish (Join-Path $RepoRoot "windows-app\EtherBond.Service\EtherBond.Ser
     -p:Version=$Version `
     -o "$StagingDir\Service"
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish EtherBond.Service failed with exit code $LASTEXITCODE" }
+
+# 2b. Copy the Web Dashboard bundle into the published Service wwwroot, now that
+#     publish has finished and can no longer remove it, then prove it is really
+#     there. A build that ships a Service folder without its dashboard must fail
+#     loudly here, never go green.
+if ($WebDistDir) {
+    Write-Host "Bundling Web Dashboard UI into published Service/wwwroot..." -ForegroundColor Cyan
+    New-Item -ItemType Directory -Path "$StagingDir\Service\wwwroot" -Force | Out-Null
+    Copy-Item -Path "$WebDistDir\*" -Destination "$StagingDir\Service\wwwroot\" -Recurse -Force
+
+    $StagedIndex = Join-Path $StagingDir "Service\wwwroot\index.html"
+    if (-not (Test-Path $StagedIndex) -or (Get-Item $StagedIndex).Length -eq 0) {
+        throw "Web Dashboard bundle missing after publish: $StagedIndex does not exist or is empty. Refusing to package a dashboardless Service folder."
+    }
+    if (-not (Test-Path (Join-Path $StagingDir "Service\wwwroot\assets"))) {
+        throw "Web Dashboard assets folder missing after publish: $StagingDir\Service\wwwroot\assets. Refusing to package a dashboardless Service folder."
+    }
+}
 
 dotnet publish (Join-Path $RepoRoot "windows-app\EtherBond.Tray\EtherBond.Tray.csproj") `
     -c Release -r win-x64 --self-contained true `
