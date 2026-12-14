@@ -111,14 +111,16 @@ public sealed class ActiveNicEndpoint
     public required string Id { get; init; }
     public required string Name { get; init; }
     public required AdapterMedium Medium { get; init; }
-    public required IPAddress LocalIp { get; init; }
-    public required string Gateway { get; init; }
-    public required long LinkSpeedMbps { get; init; }
+    public required IPAddress LocalIp { get; set; }
+    public required string Gateway { get; set; }
+    public required long LinkSpeedMbps { get; set; }
     public int Priority { get; set; } = 1;
     public int Weight { get; set; } = 40;
     public double CurrentLoadMbps { get; set; }
     public double LatencyMs { get; set; } = 1.5;
     public bool IsHealthy { get; set; } = true;
+    public int ConsecutiveHealthFailures { get; set; }
+    public int ConsecutiveHealthSuccesses { get; set; }
     public long ActiveFlows;
 
     public double EffectivePayloadMbps => LinkSpeedMbps * Medium switch

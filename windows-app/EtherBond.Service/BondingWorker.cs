@@ -25,6 +25,36 @@ public sealed class BondingWorker : BackgroundService
     private readonly MultiPathProxyServer _proxy;
     private readonly Dictionary<string, (long Rx, long Tx, DateTimeOffset At)> _prevCounters = new();
     private volatile TelemetrySnapshot? _latestSnapshot;
+    private bool _optimizationsApplied;
+
+    // Pre-EtherBond Windows networking settings are persisted here before the first
+    // optimization is applied, so a stop, crash, or uninstall can put the machine
+    // back exactly as it was. The uninstall script reads the same file.
+    private static string OriginalSettingsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "EtherBond",
+        "original-settings.json");
+
+    private sealed class OriginalAdapterMetric
+    {
+        public string Name { get; set; } = string.Empty;
+        public string AddressFamily { get; set; } = string.Empty;
+        public int? InterfaceMetric { get; set; }
+        public string? AutomaticMetric { get; set; }
+    }
+
+    private sealed class OriginalRssState
+    {
+        public string Name { get; set; } = string.Empty;
+        public bool? Enabled { get; set; }
+    }
+
+    private sealed class OriginalSystemSettings
+    {
+        public List<OriginalAdapterMetric> AdapterMetrics { get; set; } = new();
+        public List<OriginalRssState> Rss { get; set; } = new();
+        public bool? SmbMultiChannelEnabled { get; set; }
+    }
 
     public TelemetrySnapshot? LatestSnapshot => _latestSnapshot;
 
@@ -42,7 +72,7 @@ public sealed class BondingWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("EtherBondService v1.03.00 starting at system boot (FourgeAI LABS — All-Network Aggregation + Local Dashboard).");
+        _logger.LogInformation("EtherBondService v1.03.00 starting at system boot (FourgeAI LABS, All-Network Aggregation + Local Dashboard).");
 
         var cfg = _config.CurrentValue;
         _engine.RefreshPhysicalAdapters(cfg);
@@ -54,7 +84,21 @@ public sealed class BondingWorker : BackgroundService
 
         // Launch Named Pipe telemetry server & Multi-Path proxy concurrently
         _ = Task.Run(() => RunNamedPipeServerAsync(stoppingToken), stoppingToken);
-        _ = Task.Run(() => _proxy.StartAsync(cfg.LocalProxyPort, stoppingToken), stoppingToken);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _proxy.StartAsync(cfg.LocalProxyPort, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                // Normal service shutdown.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Multi-Path proxy failed to start on port {Port}.", cfg.LocalProxyPort);
+            }
+        }, stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -71,6 +115,20 @@ public sealed class BondingWorker : BackgroundService
 
             await Task.Delay(Math.Clamp(_config.CurrentValue.TelemetryIntervalMs, 250, 2000), stoppingToken);
         }
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        // Put the original Windows interface metrics, RSS state, and SMB
+        // Multichannel setting back before the service goes away. The saved
+        // settings file is left in place so the uninstall script can restore
+        // from it as well (and deletes it after a successful restore).
+        if (_optimizationsApplied)
+        {
+            RestoreOriginalSettings();
+        }
+
+        await base.StopAsync(cancellationToken);
     }
 
     private async Task SampleTelemetryAndHealthAsync(BondConfig cfg, CancellationToken ct)
@@ -189,8 +247,9 @@ public sealed class BondingWorker : BackgroundService
             {
                 break;
             }
-            catch
+            catch (Exception ex)
             {
+                _logger.LogError(ex, "Named pipe telemetry server error; retrying.");
                 await Task.Delay(1000, ct);
             }
         }
@@ -217,17 +276,133 @@ public sealed class BondingWorker : BackgroundService
 
             if (commands.Count == 0) return;
 
-            var psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -Command \"{string.Join(" ", commands)}\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            using var proc = Process.Start(psi);
-            proc?.WaitForExit(5000);
+            // Save the pre-EtherBond state first, so a stop or uninstall can undo
+            // every change made below. An existing file is never overwritten: it
+            // holds the true originals captured before the very first change,
+            // which matters after a crash where this run did not make the changes
+            // that are currently in effect.
+            CaptureOriginalSettings(cfg);
+
+            RunPowerShell(string.Join(" ", commands), 5000);
+            _optimizationsApplied = true;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not apply optional Windows PowerShell NIC optimizations.");
         }
+    }
+
+    private void CaptureOriginalSettings(BondConfig cfg)
+    {
+        try
+        {
+            if (File.Exists(OriginalSettingsPath))
+            {
+                _logger.LogInformation(
+                    "Original settings file already exists at {Path}; keeping the first captured originals.",
+                    OriginalSettingsPath);
+                return;
+            }
+
+            var commands = new List<string> { "$metrics = @(); $rssStates = @();" };
+            if (cfg.EqualizeInterfaceMetrics)
+            {
+                foreach (var ep in _engine.Endpoints)
+                {
+                    var alias = ep.Name.Replace("'", "''");
+                    commands.Add($"foreach ($fam in @('IPv4','IPv6')) {{ $i = Get-NetIPInterface -InterfaceAlias '{alias}' -AddressFamily $fam -ErrorAction SilentlyContinue | Select-Object -First 1; if ($i) {{ $metrics += [pscustomobject]@{{ Name = '{alias}'; AddressFamily = $fam; InterfaceMetric = [int]$i.InterfaceMetric; AutomaticMetric = $i.AutomaticMetric.ToString() }} }} }};");
+                    commands.Add($"$r = Get-NetAdapterRss -Name '{alias}' -ErrorAction SilentlyContinue; if ($r) {{ $rssStates += [pscustomobject]@{{ Name = '{alias}'; Enabled = [bool]$r.Enabled }} }};");
+                }
+            }
+
+            commands.Add(cfg.EnableSmbMultichannel
+                ? "$smbCfg = Get-SmbClientConfiguration -ErrorAction SilentlyContinue; $smbVal = if ($smbCfg) { [bool]$smbCfg.EnableMultiChannel } else { $null };"
+                : "$smbVal = $null;");
+            commands.Add("[pscustomobject]@{ AdapterMetrics = $metrics; Rss = $rssStates; SmbMultiChannelEnabled = $smbVal } | ConvertTo-Json -Depth 4 -Compress;");
+
+            var json = RunPowerShell(string.Join(" ", commands), 15000);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                _logger.LogWarning("Could not read current Windows NIC settings; original settings were not saved, so automatic restore on stop may be unavailable.");
+                return;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(OriginalSettingsPath)!);
+            File.WriteAllText(OriginalSettingsPath, json.Trim());
+            _logger.LogInformation("Saved original Windows NIC settings to {Path} before applying optimizations.", OriginalSettingsPath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not save original Windows NIC settings before applying optimizations.");
+        }
+    }
+
+    private void RestoreOriginalSettings()
+    {
+        try
+        {
+            if (!File.Exists(OriginalSettingsPath)) return;
+
+            var settings = JsonSerializer.Deserialize<OriginalSystemSettings>(File.ReadAllText(OriginalSettingsPath));
+            if (settings is null) return;
+
+            var commands = new List<string>();
+            foreach (var metric in settings.AdapterMetrics)
+            {
+                var alias = metric.Name.Replace("'", "''");
+                if (string.Equals(metric.AutomaticMetric, "Enabled", StringComparison.OrdinalIgnoreCase))
+                {
+                    commands.Add($"Set-NetIPInterface -InterfaceAlias '{alias}' -AddressFamily {metric.AddressFamily} -AutomaticMetric Enabled -ErrorAction SilentlyContinue;");
+                }
+                else if (metric.InterfaceMetric.HasValue)
+                {
+                    commands.Add($"Set-NetIPInterface -InterfaceAlias '{alias}' -AddressFamily {metric.AddressFamily} -InterfaceMetric {metric.InterfaceMetric.Value} -ErrorAction SilentlyContinue;");
+                }
+            }
+
+            foreach (var rss in settings.Rss)
+            {
+                var alias = rss.Name.Replace("'", "''");
+                if (rss.Enabled == true)
+                    commands.Add($"Enable-NetAdapterRss -Name '{alias}' -ErrorAction SilentlyContinue;");
+                else if (rss.Enabled == false)
+                    commands.Add($"Disable-NetAdapterRss -Name '{alias}' -ErrorAction SilentlyContinue;");
+            }
+
+            if (settings.SmbMultiChannelEnabled.HasValue)
+            {
+                commands.Add($"Set-SmbClientConfiguration -EnableMultiChannel ${settings.SmbMultiChannelEnabled.Value.ToString().ToLowerInvariant()} -Confirm:$false -ErrorAction SilentlyContinue;");
+            }
+
+            if (commands.Count == 0) return;
+
+            RunPowerShell(string.Join(" ", commands), 15000);
+            _logger.LogInformation("Restored original Windows NIC settings from {Path}.", OriginalSettingsPath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not restore original Windows NIC settings.");
+        }
+    }
+
+    private string? RunPowerShell(string command, int timeoutMs)
+    {
+        var psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -Command \"{command}\"")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true
+        };
+        using var proc = Process.Start(psi);
+        if (proc is null) return null;
+
+        var output = proc.StandardOutput.ReadToEnd();
+        if (!proc.WaitForExit(timeoutMs))
+        {
+            try { proc.Kill(); } catch { /* process already gone */ }
+            return null;
+        }
+
+        return output;
     }
 }

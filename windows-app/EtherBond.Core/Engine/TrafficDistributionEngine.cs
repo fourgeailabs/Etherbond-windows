@@ -143,6 +143,12 @@ public sealed class TrafficDistributionEngine
                 {
                     existing.Priority = rule?.Priority ?? existing.Priority;
                     existing.Weight = Math.Clamp(rule?.Weight ?? existing.Weight, 1, 100);
+                    // Refresh addressing and link data too: an adapter can be renumbered
+                    // by DHCP while the service runs, and the proxy binds to LocalIp, so a
+                    // stale value here would strand new flows on a dead address.
+                    existing.LocalIp = ipv4;
+                    existing.Gateway = gateway;
+                    existing.LinkSpeedMbps = speedMbps;
                     return existing;
                 });
         }
@@ -168,9 +174,11 @@ public sealed class TrafficDistributionEngine
         return grouped is not null ? (true, grouped.Key) : (false, null);
     }
 
-    public ActiveNicEndpoint? SelectNextEndpoint(BondingStrategy strategy, string? pinnedAdapterAlias = null)
+    public ActiveNicEndpoint? SelectNextEndpoint(BondingStrategy strategy, string? pinnedAdapterAlias = null, string? excludeAdapterId = null)
     {
-        var healthy = _endpoints.Values.Where(e => e.IsHealthy).ToList();
+        var healthy = _endpoints.Values
+            .Where(e => e.IsHealthy && !string.Equals(e.Id, excludeAdapterId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
         if (healthy.Count == 0)
             return null;
 
@@ -208,12 +216,18 @@ public sealed class TrafficDistributionEngine
         var nonSaturated = healthy.Where(e => e.CurrentLoadMbps < e.EffectivePayloadMbps * 0.90).ToList();
         var candidates = nonSaturated.Count > 0 ? nonSaturated : healthy;
 
+        // Latency factor: the lowest latency candidate keeps its full slot count and
+        // slower candidates are scaled down toward a 0.25 floor, so new flows favour
+        // responsive links without ever fully excluding a healthy adapter.
+        double bestLatencyMs = candidates.Min(e => Math.Max(0.5, e.LatencyMs));
+
         var weightedPool = new List<ActiveNicEndpoint>();
         foreach (var nic in candidates.OrderBy(e => e.Priority))
         {
             double priorityFactor = nic.Priority switch { 1 => 1.0, 2 => 0.72, 3 => 0.45, _ => 0.25 };
             double capacityScale = Math.Clamp(nic.EffectivePayloadMbps / 500.0, 0.25, 4.0);
-            int slots = Math.Max(1, (int)Math.Round((nic.Weight / 12.0) * priorityFactor * capacityScale));
+            double latencyFactor = Math.Clamp(bestLatencyMs / Math.Max(0.5, nic.LatencyMs), 0.25, 1.0);
+            int slots = Math.Max(1, (int)Math.Round((nic.Weight / 12.0) * priorityFactor * capacityScale * latencyFactor));
             for (int i = 0; i < slots; i++)
                 weightedPool.Add(nic);
         }
@@ -231,7 +245,24 @@ public sealed class TrafficDistributionEngine
         {
             endpoint.CurrentLoadMbps = loadMbps;
             endpoint.LatencyMs = latencyMs;
-            endpoint.IsHealthy = isHealthy;
+
+            // Hysteresis: a single dropped or lucky probe must not flap an adapter
+            // in or out of the pool. Health only changes after 2 consecutive
+            // probe results in the same direction.
+            if (isHealthy)
+            {
+                endpoint.ConsecutiveHealthSuccesses++;
+                endpoint.ConsecutiveHealthFailures = 0;
+                if (!endpoint.IsHealthy && endpoint.ConsecutiveHealthSuccesses >= 2)
+                    endpoint.IsHealthy = true;
+            }
+            else
+            {
+                endpoint.ConsecutiveHealthFailures++;
+                endpoint.ConsecutiveHealthSuccesses = 0;
+                if (endpoint.IsHealthy && endpoint.ConsecutiveHealthFailures >= 2)
+                    endpoint.IsHealthy = false;
+            }
         }
     }
 }
